@@ -359,13 +359,14 @@ test("each Lane's Strand ends on its axis at the farthest thing it carries; an e
   expect(lengthOf('Files')).toBeGreaterThan(lengthOf('Model'))
 })
 
-test('bounds hold every circle and Strand end, tightly; an empty Snapshot has an empty box', () => {
+test('bounds hold every circle, Strand end and Lane name, tightly; an empty Snapshot has an empty box', () => {
   expect(layout(snap()).bounds).toEqual({ minX: 0, minY: 0, maxX: 0, maxY: 0 })
 
-  // A lone Hub: the Model Strand points straight up and is 70 long, which is
-  // as far as anything reaches in that direction.
+  // A lone Hub: the Model Strand points straight up and is 70 long; its name
+  // sits 0.9 Hub radii past that, with 1.3 Hub radii of room for the text.
+  // That is as far as anything reaches in that direction.
   const lone = layout(snap(hubView('main'))).bounds
-  expect(Math.abs(lone.minY + 70)).toBeLessThan(1e-9)
+  expect(Math.abs(lone.minY + (70 + 28 * 0.9 + 28 * 1.3))).toBeLessThan(1e-9)
   expect(lone.maxY).toBeGreaterThan(0)
   expect(lone.minX).toBeLessThan(0)
   expect(lone.maxX).toBeGreaterThan(0)
@@ -389,6 +390,24 @@ test('bounds hold every circle and Strand end, tightly; an empty Snapshot has an
       expect(lane.end.x).toBeLessThanOrEqual(tree.bounds.maxX + 1e-9)
       expect(lane.end.y).toBeGreaterThanOrEqual(tree.bounds.minY - 1e-9)
       expect(lane.end.y).toBeLessThanOrEqual(tree.bounds.maxY + 1e-9)
+      const room = hub.r * 1.3
+      expect(lane.labelAt.x - room).toBeGreaterThanOrEqual(tree.bounds.minX - 1e-9)
+      expect(lane.labelAt.x + room).toBeLessThanOrEqual(tree.bounds.maxX + 1e-9)
+      expect(lane.labelAt.y - room).toBeGreaterThanOrEqual(tree.bounds.minY - 1e-9)
+      expect(lane.labelAt.y + room).toBeLessThanOrEqual(tree.bounds.maxY + 1e-9)
     }
   }
+})
+
+test("a Lane's name sits past its Strand's end, farther out still when Nodes hang their labels there", () => {
+  const drawn = layout(snap(hubView('main', null, { MCP: ['ccd_turn'] })))
+  const lanes = drawn.hubs[0]!.lanes
+  const distance = (p: { x: number; y: number }) => Math.hypot(p.x, p.y)
+  const mcp = lanes.find(lane => lane.lane === 'MCP')!
+  const web = lanes.find(lane => lane.lane === 'Web')!
+
+  // Both Strands end at the first row; only MCP has a Node there.
+  expect(Math.abs(distance(mcp.end) - distance(web.end))).toBeLessThan(1e-9)
+  expect(Math.abs(distance(web.labelAt) - (70 + 28 * 0.9))).toBeLessThan(1e-9)
+  expect(Math.abs(distance(mcp.labelAt) - (70 + 28 * 0.9 + 9 * 3))).toBeLessThan(1e-9)
 })

@@ -19,6 +19,9 @@ export type PlacedLane = {
   // The far end of this Lane's Strand, on its axis. The Strand runs from the
   // Hub's centre to here, and is never shorter than the first row.
   end: Point
+  // Where the Lane's name is drawn: past the Strand's end, and past the labels
+  // of the Nodes there, so neither covers the other.
+  labelAt: Point
 }
 
 export type PlacedHub = Omit<HubView, 'lanes'> &
@@ -93,7 +96,7 @@ function packLane(
   merged: number,
   angle: number,
   size: Sizes,
-): Pick<PlacedLane, 'nodes' | 'mergedAt' | 'end'> {
+): Pick<PlacedLane, 'nodes' | 'mergedAt' | 'end' | 'labelAt'> {
   const radians = (angle * Math.PI) / 180
   const along = { x: Math.cos(radians), y: Math.sin(radians) }
   const across = { x: -along.y, y: along.x }
@@ -122,7 +125,12 @@ function packLane(
   // if the Lane is empty).
   const markerAway = size.firstRow + row * size.pitch
   const endAway = merged > 0 ? markerAway : size.firstRow + Math.max(0, row - 1) * size.pitch
+  // A Node's label hangs about three Node radii below it, so a Lane that has
+  // Nodes or a marker at its end keeps its name that much farther out.
+  const isBusy = placed.length > 0 || merged > 0
+  const labelAway = endAway + size.hub * 0.9 + (isBusy ? size.node * 3 : 0)
   return {
+    labelAt: { x: labelAway * along.x, y: labelAway * along.y },
     nodes: placed,
     mergedAt:
       merged > 0
@@ -173,6 +181,7 @@ function shift(hub: PlacedHub, dx: number, dy: number): PlacedHub {
       nodes: lane.nodes.map(move),
       mergedAt: lane.mergedAt ? move(lane.mergedAt) : null,
       end: move(lane.end),
+      labelAt: move(lane.labelAt),
     })),
   }
 }
@@ -291,6 +300,9 @@ function boundsOf(hubs: PlacedHub[]): Bounds {
     include(hub.x, hub.y, hub.r)
     for (const lane of hub.lanes) {
       include(lane.end.x, lane.end.y, 0)
+      // A Lane's name is up to about 11 characters wide: room for half of it
+      // either side of where it is centred.
+      include(lane.labelAt.x, lane.labelAt.y, hub.r * 1.3)
       for (const circle of [...lane.nodes, ...(lane.mergedAt ? [lane.mergedAt] : [])]) {
         include(circle.x, circle.y, circle.r)
       }

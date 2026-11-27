@@ -5,7 +5,20 @@ import type { Layout } from './layout'
 import { LANES } from './model'
 import type { HubView, NodeView, Snapshot } from './model'
 import type { PlayingPulse } from './pulses'
-import { PALETTE, SVG_LIMIT, buildSvg } from './svg'
+import {
+  PALETTE,
+  SVG_LIMIT,
+  VIEW,
+  anchorOf,
+  buildSvg,
+  chooseNames,
+  floorRing,
+  nameBox,
+  nodeRadius,
+  place,
+  ringRadius,
+  viewBounds,
+} from './svg'
 import type { Lane } from './types'
 
 // Fixtures: a Snapshot built by hand, as in layout.test.ts.
@@ -42,6 +55,38 @@ const svgOf = (drawn: Layout, frame: PlayingPulse[] = []): string => {
   return built.svg
 }
 
+test('with a fill, the drawing takes that share of the width, centred, and the SVG asks for a height in proportion', () => {
+  const drawn = draw(hubView('main', null, { Files: [nodeView('a.ts')] }))
+  const built = buildSvg(drawn, [], PALETTE, { fill: 0.6 })
+  if (!built.ok) throw new Error('refused')
+
+  const box = /viewBox="(-?[\d.]+) (-?[\d.]+) ([\d.]+) ([\d.]+)"/.exec(built.svg)
+  const size = /<svg [^>]*width="([\d.]+)" height="([\d.]+)"/.exec(built.svg)
+  if (box === null || size === null) throw new Error(`no viewBox or size in ${built.svg.slice(0, 200)}`)
+  const [minX, , width, height] = box.slice(1).map(Number) as [number, number, number, number]
+  const [pixelWidth, pixelHeight] = size.slice(1).map(Number) as [number, number]
+
+  // The drawing (as drawn, plus the 24-unit margin each side) is 60% of the
+  // box, with equal room left and right.
+  const bounds = viewBounds(drawn)
+  const drawnWidth = bounds.maxX - bounds.minX + 48
+  expect(Math.abs(drawnWidth / width - 0.6)).toBeLessThan(0.01)
+  expect(Math.abs(bounds.minX - 24 - minX - (minX + width - (bounds.maxX + 24)))).toBeLessThan(0.2)
+  // A height is named, in the viewBox's proportions, so no surface falls back
+  // to its 150 px default.
+  expect(Math.abs(pixelHeight / pixelWidth - height / width)).toBeLessThan(0.001)
+
+  // A bigger drawing keeps the same share: it is scaled down, not cropped.
+  const many = Array.from({ length: 60 }, (_, i) => nodeView(`f${i}.ts`))
+  const bigger = draw(hubView('main', null, { Files: many, Shell: many }))
+  const grown = buildSvg(bigger, [], PALETTE, { fill: 0.6 })
+  if (!grown.ok) throw new Error('refused')
+  const grownWidth = Number(/viewBox="-?[\d.]+ -?[\d.]+ ([\d.]+)/.exec(grown.svg)![1])
+  expect(grownWidth).toBeGreaterThan(width)
+  const grownBounds = viewBounds(bigger)
+  expect(Math.abs((grownBounds.maxX - grownBounds.minX + 48) / grownWidth - 0.6)).toBeLessThan(0.01)
+})
+
 test('the SVG is one valid element whose viewBox holds the whole layout, with every Lane named', () => {
   const drawn = draw(hubView('main'))
   const svg = svgOf(drawn)
@@ -53,10 +98,12 @@ test('the SVG is one valid element whose viewBox holds the whole layout, with ev
   const box = /viewBox="(-?[\d.]+) (-?[\d.]+) ([\d.]+) ([\d.]+)"/.exec(svg)
   if (box === null) throw new Error('no viewBox')
   const [minX, minY, width, height] = box.slice(1).map(Number) as [number, number, number, number]
-  expect(minX).toBeLessThan(drawn.bounds.minX)
-  expect(minY).toBeLessThan(drawn.bounds.minY)
-  expect(minX + width).toBeGreaterThan(drawn.bounds.maxX)
-  expect(minY + height).toBeGreaterThan(drawn.bounds.maxY)
+  // The box holds everything as drawn: tilted, lifted, Lane names included.
+  const seen = viewBounds(drawn)
+  expect(minX).toBeLessThan(seen.minX)
+  expect(minY).toBeLessThan(seen.minY)
+  expect(minX + width).toBeGreaterThan(seen.maxX)
+  expect(minY + height).toBeGreaterThan(seen.maxY)
 
   for (const lane of LANES) expect(svg).toContain(`>${lane}</text>`)
   expect(svg.split('<line ').length - 1).toBe(LANES.length)
@@ -104,11 +151,150 @@ test('each Node has a label and a hover <title> of count, last time and result; 
 
 const tenth = (value: number) => Math.round(value * 10) / 10
 
+test('2.5D: the floor tilts, the front is drawn larger than the back, and nearer spheres cover farther ones', () => {
+  // Straight ahead on the floor: depth only changes the scale, never the side.
+  const front = place({ x: 0, y: 200 })
+  const back = place({ x: 0, y: -200 })
+  expect(front.scale).toBeGreaterThan(1)
+  expect(back.scale).toBeLessThan(1)
+  expect(Math.abs(front.y - 200 * VIEW.squash * front.scale)).toBeLessThan(1e-9)
+  // Lifting raises a point on screen by its lift, at its own scale.
+  expect(Math.abs(place({ x: 0, y: 0 }, 10).y + 10)).toBeLessThan(1e-9)
+
+  // Model points straight back, Hooks toward the front: drawn in that order.
+  const svg = svgOf(
+    draw(hubView('main', null, { Hooks: [nodeView('front')], Model: [nodeView('back')] })),
+  )
+  expect(svg.indexOf('<title>back')).toBeLessThan(svg.indexOf('<title>front'))
+})
+
+test('names in view: running first, then the most used, at most VIEW.labelled, and never two that overlap', () => {
+  // A crowded Lane, where neighbours' names would collide.
+  const crowd = Array.from({ length: VIEW.labelled + 6 }, (_, i) =>
+    nodeView(`file-${i}.ts`, { count: i + 1 }),
+  )
+  const running = nodeView('busy.ts', { count: 1, isRunning: true })
+  const drawn = draw(hubView('main', null, { Files: [...crowd, running] }))
+  const hub = drawn.hubs[0]!
+  const chosen = chooseNames(hub)
+  const byKey = new Map(hub.lanes.flatMap(lane => lane.nodes).map(node => [node.key, node]))
+
+  expect(chosen.size <= VIEW.labelled).toBe(true)
+  expect(chosen.size > 0).toBe(true)
+  // The running Node is tried first, so it is named although it is the least used.
+  expect(chosen.has('busy.ts')).toBe(true)
+  // No two chosen names overlap.
+  const boxes = [...chosen].map(key => nameBox(byKey.get(key)!, hub))
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const [a, b] = [boxes[i]!, boxes[j]!]
+      expect(a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2).toBe(false)
+    }
+  }
+
+  // The drawing marks exactly the chosen ones, and keeps every name for hover.
+  const svg = svgOf(drawn)
+  expect(svg.split('class="n h"').length - 1).toBe(chosen.size)
+  for (const node of crowd) expect(svg).toContain(`>${node.key}</text>`)
+
+  // Spread over different Lanes, nothing collides: the most used are named.
+  const spread = draw(
+    hubView('main', null, {
+      Files: [nodeView('a.ts', { count: 9 })],
+      Shell: [nodeView('git', { count: 5 })],
+      Web: [nodeView('example.org', { count: 1 })],
+    }),
+  )
+  expect([...chooseNames(spread.hubs[0]!)].sort()).toEqual(['a.ts', 'example.org', 'git'])
+})
+
+test('each Lane has its own colour, and a Node is drawn larger the more it was used', () => {
+  const svg = svgOf(
+    draw(hubView('main', null, { Files: [nodeView('once.ts', { count: 1 })], Shell: [nodeView('git', { count: 40 })] })),
+  )
+  for (const lane of LANES) expect(svg).toContain(PALETTE.lanes[lane])
+
+  const hub = draw(hubView('main', null, { Files: [nodeView('x')] })).hubs[0]!
+  const base = hub.lanes.find(lane => lane.lane === 'Files')!.nodes[0]!
+  expect(nodeRadius({ ...base, count: 1 })).toBeLessThan(nodeRadius({ ...base, count: 10 }))
+  expect(Math.abs(nodeRadius({ ...base, count: VIEW.sizeTouches }) - base.r * VIEW.largest)).toBeLessThan(1e-9)
+  // Past full size it grows no more.
+  expect(nodeRadius({ ...base, count: 1_000 })).toBe(nodeRadius({ ...base, count: VIEW.sizeTouches }))
+})
+
+test('every Node hangs by a thread from its spoke, and a row of Nodes is threaded together', () => {
+  const nodes = Array.from({ length: 10 }, (_, i) => nodeView(`a${i}`))
+  const drawn = draw(hubView('main', null, { Files: nodes }))
+  const hub = drawn.hubs[0]!
+  const svg = svgOf(drawn)
+  // The Nodes' thread (the web rings are a fainter thread of their own).
+  const tethers = /<path d="([^"]*)" fill="none" stroke="#f1e4d3" stroke-width="[\d.]+" stroke-opacity="\.65"/
+  const thread = tethers.exec(svg)?.[1] ?? ''
+
+  // Each Node's thread starts at the Node, as drawn floating over the floor.
+  for (const node of hub.lanes.find(lane => lane.lane === 'Files')!.nodes) {
+    const at = place(node, node.r * VIEW.nodeLift)
+    expect(thread).toContain(`M${Math.round(at.x)} ${Math.round(at.y)}L`)
+  }
+  // Ten tethers, plus a thread along each row that holds more than one Node.
+  const moves = thread.split('M').length - 1
+  expect(moves > 10).toBe(true)
+  // An empty Hub has its web rings, but no Node thread.
+  const empty = svgOf(draw(hubView('main')))
+  expect(tethers.test(empty)).toBe(false)
+  expect(empty).toContain('stroke-opacity=".3"')
+})
+
+test('the outer ring is traced in the same perspective as the badges, so each badge sits on it', () => {
+  const drawn = draw(hubView('main', null, { Files: [nodeView('a')] }))
+  const hub = drawn.hubs[0]!
+  const radius = ringRadius(hub)
+  // Traced finely enough, the ring passes through each badge's place.
+  const ring = floorRing(hub, radius, 360 * 4)
+  for (const lane of hub.lanes) {
+    const at = place(anchorOf(hub, lane, radius))
+    const nearest = Math.min(...ring.map(p => Math.hypot(p.x - at.x, p.y - at.y)))
+    expect(nearest).toBeLessThan(1)
+  }
+})
+
+test('the Lane badges sit evenly on one outer ring, clear of every Node, each in its Lane colour', () => {
+  const crowd = Array.from({ length: 30 }, (_, i) => nodeView(`f${i}`))
+  const drawn = draw(hubView('main', null, { Files: crowd, Shell: [nodeView('git')] }))
+  const hub = drawn.hubs[0]!
+  const radius = ringRadius(hub)
+
+  for (const lane of hub.lanes) {
+    const at = anchorOf(hub, lane)
+    expect(Math.abs(Math.hypot(at.x - hub.x, at.y - hub.y) - radius)).toBeLessThan(1e-9)
+    for (const node of lane.nodes) expect(Math.hypot(node.x - hub.x, node.y - hub.y) < radius).toBe(true)
+  }
+  const svg = svgOf(drawn)
+  for (const lane of LANES) {
+    expect(svg).toContain(`<g class="b" color="${PALETTE.lanes[lane]}">`)
+    expect(svg).toContain(`>${lane}</text></g>`)
+  }
+})
+
+test('a crowded Hub casts shadows only under its named and running Nodes', () => {
+  const shadowsIn = (svg: string) => (/<g fill="#000000" opacity="\.35">(.*?)<\/g>/.exec(svg)?.[1] ?? '').split('<ellipse').length - 1
+  const few = Array.from({ length: 10 }, (_, i) => nodeView(`a${i}`))
+  const crowd = Array.from({ length: VIEW.crowd + 10 }, (_, i) => nodeView(`b${i}`, { count: i + 1 }))
+
+  // The Hub's own shadow, plus one per Node while there are few.
+  expect(shadowsIn(svgOf(draw(hubView('main', null, { Files: few }))))).toBe(1 + 10)
+  expect(shadowsIn(svgOf(draw(hubView('main', null, { Files: crowd }))))).toBe(1 + VIEW.labelled)
+})
+
 test('a Pulse rides the Strand from the Hub to its Node and back; a negative begin continues it mid-flight', () => {
   const drawn = draw(hubView('main', null, { Files: [nodeView('a')] }))
-  const node = drawn.hubs[0]?.lanes.find(lane => lane.lane === 'Files')?.nodes[0]
-  if (node === undefined) throw new Error('no Node drawn')
-  const at = `${tenth(node.x)} ${tenth(node.y)}`
+  const hub = drawn.hubs[0]
+  const node = hub?.lanes.find(lane => lane.lane === 'Files')?.nodes[0]
+  if (hub === undefined || node === undefined) throw new Error('no Node drawn')
+  // Both ends as drawn: the Hub and the Node each floating over the floor.
+  const point = (p: { x: number; y: number }) => `${tenth(p.x)} ${tenth(p.y)}`
+  const at = point(place(node, node.r * VIEW.nodeLift))
+  const centre = point(place(hub, hub.r * VIEW.hubLift))
   const pulse = (extra: Partial<PlayingPulse>): PlayingPulse => ({
     id: 't1',
     hub: 'main',
@@ -124,23 +310,25 @@ test('a Pulse rides the Strand from the Hub to its Node and back; a negative beg
   const outward = svgOf(drawn, [pulse({ begin: -200 })])
   expect(outward).toContain('begin="-200ms"')
   expect(outward).toContain('dur="500ms"')
-  expect(outward).toContain(`path="M0 0 L${at}"`)
+  expect(outward).toContain(`path="M${centre} L${at}"`)
   // It is only visible while it travels.
   expect(outward).toContain('<set attributeName="opacity" to="1" begin="-200ms" dur="500ms"/>')
 
   const inward = svgOf(drawn, [pulse({ direction: 'in', begin: 400 })])
   expect(inward).toContain('begin="400ms"')
-  expect(inward).toContain(`path="M${at} L0 0"`)
+  expect(inward).toContain(`path="M${at} L${centre}"`)
 
   // A failure comes back in its own colour; nothing else does.
   expect(svgOf(drawn, [pulse({ direction: 'in', failed: true })])).toContain(PALETTE.failedPulse)
   expect(inward).not.toContain(PALETTE.failedPulse)
   expect(inward).toContain(PALETTE.pulse)
 
-  // A Node merged away: ride the Lane's Strand instead. An unknown Hub: nothing.
+  // A Node merged away: ride the spoke out to the Lane's badge instead. An
+  // unknown Hub: nothing.
   const gone = svgOf(drawn, [pulse({ key: 'merged-away' })])
-  const end = drawn.hubs[0]?.lanes.find(lane => lane.lane === 'Files')?.end
-  expect(gone).toContain(`path="M0 0 L${tenth(end?.x ?? NaN)} ${tenth(end?.y ?? NaN)}"`)
+  const files = hub.lanes.find(lane => lane.lane === 'Files')
+  if (files === undefined) throw new Error('no Files Lane')
+  expect(gone).toContain(`path="M${centre} L${point(place(anchorOf(hub, files)))}"`)
   expect(svgOf(drawn, [pulse({ hub: 'nobody' })])).not.toContain('<animateMotion')
 })
 
@@ -208,7 +396,9 @@ test("a subagent's Hub is tied to its parent by a Strand, and fades with the sub
 
   // Nine Lane Strands for each of the two Hubs, plus the one that ties them.
   expect(svg.split('<line ').length - 1).toBe(LANES.length * 2 + 1)
-  expect(svg).toContain(`<line x1="0" y1="0" x2="${tenth(child.x)}" y2="${tenth(child.y)}"`)
+  // The tie runs on the floor, from the main Hub's place to the subagent's.
+  const tie = place(child)
+  expect(svg).toContain(`<line x1="0" y1="0" x2="${tenth(tie.x)}" y2="${tenth(tie.y)}"`)
   expect(svg).toContain('<g opacity="0.5"')
 })
 

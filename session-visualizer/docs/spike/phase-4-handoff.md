@@ -6,16 +6,18 @@ Written 2026-11-28 for a fresh session. Read this first, then
 
 ## Where things are
 
-- **Worktree:** `.claude/worktrees/viz-mod-phase-3-handoff-91d7d0`
-- **Branch:** `odent/viz-phase-3-fixes`, made from
-  `odent/session-activity-viz-phase-3-96716c`. All work is committed;
-  nothing is pushed. Repo workflow: a branch, then a PR into `main`, which
-  the user merges.
+- **Worktree:** `.claude/worktrees/pensive-swirles-d46850`
+- **Branch:** `odent/pensive-swirles-d46850`, which holds all the Phase 3
+  work plus the rename commit on top. Nothing is pushed. Repo workflow: a
+  branch, then a PR into `main`, which the user merges. (The older branch
+  `odent/viz-phase-3-fixes` is the Phase 3 tip without the rename.)
 - **Mod folder:** `session-visualizer/`. Run these from it:
   - Test: `claude plugin test .` (116 pass)
   - Type-check: `node /Users/stephenvilotti/.npm/_npx/397d2194ba975aaa/node_modules/typescript/bin/tsc -p .`
-    (needs `.claude-plugin/types/`, which the engine writes when it loads
-    the mod; it is git-ignored)
+    (needs `.claude-plugin/types/`, which is git-ignored. If it is missing,
+    copy it from another worktree's mod folder or let the engine write it
+    by loading the mod; without it tsc fails AND emits stray `.js` files
+    next to the sources, which must be deleted)
   - Validate: `claude plugin validate .` (the author warning is known)
 - **Loading it in the app:** the user's dev-mods folder held a symlink to
   this worktree's mod folder, so edits reloaded at the end of each turn. A
@@ -86,12 +88,66 @@ The test harness cannot show desktop rendering. Two ways worked:
 - Lane names in the table in their badge colours.
 - The Phase 3 stutter and idle-rebuild notes in the findings.
 
+## Decisions made on 2026-11-28 (the planning session)
+
+- **Name:** not "Session Strands". The mod is **Session Visualizer**
+  (`session-visualizer`), consistent in folder, `plugin.json`, glossary
+  heading, `GLOSSARY-MAP.md` and the marketplace entry (still to add).
+  Strand stays a glossary term. Done and committed.
+- **Command:** `/session-viz` (was `/viz`), with `reset`, `demo`, `stats`
+  as subcommands. Engine command names are one word (letters, digits, `_`,
+  `-`), so `/s viz` or `/ODENT viz` would register `s` or `odent` with `viz`
+  as an argument; rejected. Done and committed.
+- **Hook timing is per event, not per hook.** The engine's types give one
+  time per `classic.<Event>` firing, no per-hook attribution. The user
+  accepted that.
+- **Scope:** Phase 4a is Hooks only; Phase 4b is the Model and Permissions
+  Lanes (still demo-only). `tool.call` already feeds Files, Shell, Web,
+  Skills, Agents and MCP live.
+- **Both hook lists stacked** under the call table so the user can compare
+  them and may drop one later.
+
+## Phase 4a plan (the user approved the shape; no code written yet)
+
+Pure logic first, tests first (`hooks/lib/hooktiming.ts`, lists in
+`table.ts`), a `model-4` state shape, then wiring.
+
+1. One passive `classic.*` hook: time `await next(e)` with
+   `performance.now()`; record event, what it ran for (the tool, or
+   "turn") and the result; swallow errors; return the engine's result
+   untouched (ADR-0001).
+2. Limits: read `$.settings.read({ key: 'hooks' })` once and again at
+   session start. A hook with no timeout is taken as 60 s (a guess to
+   check). A run counts as timed out when it reaches the shortest timeout
+   configured for that event.
+3. Hooks Lane goes live: one Node per event, tinted by how close its last
+   run came to its limit. Hover: runs, slowest, last time, limit, and the
+   hooks configured for that event as candidates.
+4. Two lists under the call table: (a) the 5 worst runs, with Time, Event,
+   For, Took, Limit and Result, timed-out runs pinned to the top in red and
+   Took on the call table's green-to-red scale against the limit; (b) one
+   row per event with runs, slowest, average and timeouts.
+5. `/session-viz demo` fills both lists (the demo already plays a 5 s
+   timeout).
+6. Tests: results pass through unchanged, a thrown error never reaches the
+   session, nothing is denied or rewritten. Then tests, tsc and validate,
+   then **the user checks it in the app** (gate B for Hooks).
+
+**Guesses to verify, not assume** (tell the user if either is wrong):
+
+- Whether plugin hooks (such as ECC's) run beneath the mod and so are
+  timed. The types say the chain is [managed settings hooks, ...hooks
+  modules, other settings hooks as core]; managed hooks sit above and are
+  not timed.
+- Whether hooks on one event run in parallel, so an event's time is about
+  its slowest hook. That changes how "timed out" reads.
+
 ## Next
 
-1. **Decide the Session Strands rename** with the user (open since the
-   Phase 3 gate).
-2. **Phase 4:** live hook timing, and a slowest and timed-out hooks list in
-   the pane (below the call table).
-3. **Phase 5:** ADR 0002 (how the Viz is drawn, from
-   `phase-3-findings.md`), the mod's README from the repo template, and the
-   PR into `main`.
+1. **Phase 4a** as above, in a fresh session. Ask the user one question at
+   a time; do not commit until told.
+2. **Phase 4b:** Model and Permissions Lanes (plan it with the user after
+   4a passes).
+3. **Phase 5:** ADR 0002 (how the Viz is drawn, from `phase-3-findings.md`),
+   the mod's README from the repo template, the root `README.md` and
+   `marketplace.json` entries, and the PR into `main`.

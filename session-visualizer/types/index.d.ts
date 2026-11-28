@@ -57,7 +57,41 @@ export type SavedCall = {
   agentName: string | null
   durationMs: number | null
   result: Result | null
+  // A model request's tokens (uncached input, output); null on any other row.
+  tokensIn: number | null
+  tokensOut: number | null
 }
+
+// What the Model Lane keeps, per model that answered, and the session's token
+// total (see hooks/lib/modeluse.ts).
+export type SavedModelStats = {
+  requests: number
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  totalMs: number
+  slowestMs: number
+  lastMs: number
+  lastAt: number
+  lastEffort: string | null
+}
+export type SavedTotals = { input: number; output: number; cacheRead: number; cacheWrite: number }
+export type ModelBook = { models: Record<string, SavedModelStats>; totals: SavedTotals }
+
+// What the Permissions Lane keeps, per tool (an MCP tool is its server); see
+// hooks/lib/permissions.ts.
+export type PermDecision = 'allow' | 'ask' | 'deny'
+export type SavedPermStats = {
+  allows: number
+  asks: number
+  denies: number
+  lastVerdict: PermDecision
+  lastAt: number
+  lastReason: string | null
+  lastRule: string | null
+}
+export type PermBook = { tools: Record<string, SavedPermStats> }
 
 // One timed run of a hook event, for the Hooks lists (see hooks/lib/hooktiming.ts).
 export type HookOutcome = 'ok' | 'blocked' | 'timeout'
@@ -148,6 +182,8 @@ declare module 'claude-code' {
       pulses: Shaped<PulseState>
       frame: Shaped<Frame>
       hooks: Shaped<HookBook>
+      models: Shaped<ModelBook>
+      perms: Shaped<PermBook>
     }
   }
 }

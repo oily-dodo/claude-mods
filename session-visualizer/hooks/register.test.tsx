@@ -120,7 +120,7 @@ test('a thrown recording error never reaches the session', async ($, on) => {
   world(on)
   // A saved model that is not a model: recording from it throws.
   on('state.get', { key: 'model' }, () => ({
-    value: { value: { shape: 'model-3', value: { hubs: 7, inFlight: {}, maxNodes: 300, agents: [], log: [] } }, version: 1 },
+    value: { value: { shape: 'model-4', value: { hubs: 7, inFlight: {}, maxNodes: 300, agents: [], log: [] } }, version: 1 },
   }))
   const answer = { result: { stdout: 'fine', stderr: '', interrupted: false } }
   on('tool.call', () => answer)

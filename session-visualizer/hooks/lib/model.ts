@@ -94,6 +94,10 @@ type LogData = {
   agentName: string | null
   durationMs: number | null
   result: Result | null
+  // The tokens a model request spent (uncached input, output), for the In and
+  // Out columns; null on a row with none, which is every row but a Model's.
+  tokensIn: number | null
+  tokensOut: number | null
 }
 
 // Where a started Activity lives and when it began, until it finishes.
@@ -141,6 +145,8 @@ export type LogView = {
   agent: string | null
   durationMs: number | null
   result: Result | null
+  tokensIn: number | null
+  tokensOut: number | null
 }
 export type Snapshot = { hubs: HubView[]; agents: AgentView[]; log: LogView[] }
 
@@ -253,6 +259,8 @@ export function record(model: Model, activity: Activity, now: number): Model {
         : nameOf(model.agents.find(agent => agent.id === activity.agentId)?.type ?? null, activity.agentId),
     durationMs: null,
     result: null,
+    tokensIn: null,
+    tokensOut: null,
   }
 
   return trim({
@@ -467,6 +475,14 @@ export function snapshot(model: Model, now: number, hookHeat: Readonly<Record<st
       .filter(agent => agent.opacity > 0),
     log: model.log.map(({ agentName, ...entry }) => ({ ...entry, agent: agentName })),
   }
+}
+
+// Puts a model request's tokens on its row of the table, once the response is
+// in. A row that is not there (never recorded, or pushed out) is left alone.
+export function setTokens(model: Model, id: string, tokensIn: number, tokensOut: number): Model {
+  if (!model.log.some(entry => entry.id === id)) return model
+
+  return { ...model, log: model.log.map(entry => (entry.id === id ? { ...entry, tokensIn, tokensOut } : entry)) }
 }
 
 // Sets what a Node says on hover, once it exists (the Hooks Lane's change with

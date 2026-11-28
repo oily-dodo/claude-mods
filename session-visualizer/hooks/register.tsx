@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Hook, Register } from 'claude-code'
 
-import type { Frame, HookBook as SavedBook, Layer } from '../types'
+import type { Frame, HookBook as SavedBook, Layer, ModelBook as SavedModels, PermBook as SavedPerms } from '../types'
 import { toActivity } from './lib/activity'
 import type { ToolCall } from './lib/activity'
 import { SCENARIOS, isScenario, lengthOf, script } from './lib/demo'
@@ -51,6 +51,10 @@ import {
   worstRows,
 } from './lib/hooktiming'
 import type { HookBook, HookRun, Limits } from './lib/hooktiming'
+import { createModelBook } from './lib/modeluse'
+import type { ModelBook } from './lib/modeluse'
+import { createPermBook } from './lib/permissions'
+import type { PermBook } from './lib/permissions'
 
 // The wiring of the Viz. Every tunable lives here; the logic it calls is pure
 // and lives in ./lib. Every hook is passive (ADR-0001): it records, swallows
@@ -184,7 +188,7 @@ const TITLE = 'Viz'
 const modelAtom = atom(
   { plugin: 'session-visualizer', key: 'model' } as const,
   createModel(),
-  { shape: 'model-3' },
+  { shape: 'model-4' },
 )
 const pulsesAtom = atom(
   { plugin: 'session-visualizer', key: 'pulses' } as const,
@@ -195,13 +199,25 @@ const emptyFrame = (): Frame => ({ rest: null, layers: [], pulses: [], banner: n
 const frameAtom = atom(
   { plugin: 'session-visualizer', key: 'frame' } as const,
   emptyFrame(),
-  { shape: 'frame-7' },
+  { shape: 'frame-8' },
 )
 // The timed hook runs (see lib/hooktiming.ts).
 const hooksAtom = atom(
   { plugin: 'session-visualizer', key: 'hooks' } as const,
   createBook() as SavedBook,
   { shape: 'hooks-1' },
+)
+// The models that answered and the session's tokens (see lib/modeluse.ts).
+const modelsAtom = atom(
+  { plugin: 'session-visualizer', key: 'models' } as const,
+  createModelBook() as SavedModels,
+  { shape: 'models-1' },
+)
+// What the permission checks decided, per tool (see lib/permissions.ts).
+const permsAtom = atom(
+  { plugin: 'session-visualizer', key: 'perms' } as const,
+  createPermBook() as SavedPerms,
+  { shape: 'perms-1' },
 )
 
 type Host = Parameters<Hook<'session.start'>>[0]
@@ -229,6 +245,8 @@ let frozen: string | null = null
 let lastFrame: Frame = emptyFrame()
 // Every hook event's timed runs, and what the settings configure for each.
 let book: HookBook = createBook()
+let modelBook: ModelBook = createModelBook()
+let permBook: PermBook = createPermBook()
 let limits: Limits = {}
 let hookSeq = 0
 // When the rest drawing was last replaced (see `settle`).
@@ -577,6 +595,8 @@ async function flush($: Host): Promise<void> {
   await update($, modelAtom, () => model)
   await update($, pulsesAtom, () => pulses)
   await update($, hooksAtom, () => book)
+  await update($, modelsAtom, () => modelBook)
+  await update($, permsAtom, () => permBook)
 }
 
 // The rest drawing as a copy of `layer`, with the same id (so it is known as
@@ -770,11 +790,15 @@ async function reset($: Host): Promise<string> {
   restSince = -Infinity
   lastFrame = emptyFrame()
   book = createBook()
+  modelBook = createModelBook()
+  permBook = createPermBook()
   drawn = { chars: 0, nodes: 0, merged: 0, hubs: 0, playing: 0 }
   await update($, modelAtom, () => model)
   await update($, pulsesAtom, () => pulses)
   await update($, frameAtom, () => lastFrame)
   await update($, hooksAtom, () => book)
+  await update($, modelsAtom, () => modelBook)
+  await update($, permsAtom, () => permBook)
   if (isOpen) schedule($)
 
   return 'The Viz is reset: an empty pane, and Activity is collected again from now.'
@@ -835,6 +859,8 @@ export const register: Register = on => {
       pulses = await read($, pulsesAtom)
       lastFrame = await read($, frameAtom)
       book = await read($, hooksAtom)
+      modelBook = await read($, modelsAtom)
+      permBook = await read($, permsAtom)
       if (await isShown($)) opened($)
     } catch (error) {
       noteError(error)

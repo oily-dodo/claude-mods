@@ -144,21 +144,30 @@ test('/viz opens the pane and draws the Viz as an interactive SVG; /viz again cl
   await clock.advance(1_500)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const svg = await ui.find({ type: 'Svg' })
+  // The drawing, not the blank image that holds its room or a Pulse layer.
+  const svg = (await ui.findAll({ type: 'Svg' })).find(one => String(one.props.alt).startsWith('The Viz:'))
   expect(svg?.props.isInteractive).toBe(true)
   // Both sizes are named in pixels: 80 columns at 8.6 px, and a height in the
   // drawing's proportions (never the 150 px box an unsized SVG falls into).
   expect(svg?.props.width).toBe(688)
   expect(Number(svg?.props.height) > 150).toBe(true)
   expect(String(svg?.props.source).startsWith('<svg')).toBe(true)
-  expect(String(svg?.props.source).includes('<animateMotion')).toBe(true)
+  // The drawing holds no Pulses; they ride in their own layers over it, at
+  // the same size, so they line up.
+  expect(String(svg?.props.source).includes('<animateMotion')).toBe(false)
+  const pulseLayers = (await ui.findAll({ type: 'Svg' })).filter(one => one.props.alt === 'Pulses')
+  expect(pulseLayers.length > 0).toBe(true)
+  for (const layer of pulseLayers) {
+    expect(String(layer.props.source).includes('<animateMotion')).toBe(true)
+    expect(layer.props.width).toBe(688)
+  }
   await ui.unmount()
 
   expect(await viz($, '')).toBe('Viz closed. Activity is still collected.')
   expect(open.has(PANE_ID)).toBe(false)
 })
 
-test('new drawings stack over the last (at most three) and settle to one once the drawing rests', async ($, on) => {
+test('new drawings stack over the rest drawing (at most three) and settle to it alone once the drawing rests', async ($, on) => {
   const { clock, opens } = world(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await viz($, 'demo rate')
@@ -168,15 +177,28 @@ test('new drawings stack over the last (at most three) and settle to one once th
   // Mid-stream several drawings are stacked, each one opaque.
   await clock.advance(3_000)
   const busy = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const stacked = await busy.findAll({ type: 'Svg' })
-  expect(stacked.length >= 2 && stacked.length <= 3).toBe(true)
+  const drawingsOf = async (ui: typeof busy) =>
+    (await ui.findAll({ type: 'Svg' })).filter(one => String(one.props.alt).startsWith('The Viz:'))
+  const stacked = await drawingsOf(busy)
+  // The rest drawing, and up to three newer ones over it.
+  expect(stacked.length >= 2 && stacked.length <= 4).toBe(true)
   for (const layer of stacked) expect(String(layer.props.source)).toContain('<rect ')
   await busy.unmount()
 
-  // After the stream ends and the drawing rests, one is left.
+  // After the stream ends and the drawing rests, one is left: every Pulse
+  // layer is gone once its Pulses landed.
   for (let t = 0; t < 40_000; t += 100) await clock.advance(100)
   const rested = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await rested.findAll({ type: 'Svg' })).toHaveLength(1)
+  expect(await drawingsOf(rested)).toHaveLength(1)
+  // No Pulse layer is left once its Pulses landed.
+  expect((await rested.findAll({ type: 'Svg' })).filter(one => one.props.alt === 'Pulses')).toHaveLength(0)
+  // The rest drawing is in the flow (it holds the room and takes the
+  // pointer); every newer one is laid over it. None ever moves into or out
+  // of the flow, which made the desktop reload it, and the drawing blink.
+  for (const box of await rested.findAll({ type: 'Box' })) {
+    if (String(box.key ?? '').startsWith('rest-')) expect(box.props.position).toBe('relative')
+    if (String(box.key ?? '').startsWith('frame-')) expect(box.props.position).toBe('absolute')
+  }
   await rested.unmount()
 })
 
@@ -278,4 +300,51 @@ test('with the pane closed nothing is drawn, though every Activity is still coll
 
   expect(stat(text, 'events/s', 2)).toBe(400)
   expect(stat(text, 'redraws/s', 3)).toBe(0)
+})
+
+// The drawings, rest drawing first, as the pane is handed them.
+const drawingsIn = <T extends { props: { alt?: unknown } }>(svgs: T[]): T[] =>
+  svgs.filter(one => String(one.props.alt).startsWith('The Viz:'))
+const advanceTo = async (clock: ReturnType<typeof mock.clock>, ms: number) => {
+  while (clock.now() - START < ms) await clock.advance(50)
+}
+
+test('as subagents open below, the rest drawing (which holds the room) grows with them at once', async ($, on) => {
+  const { clock } = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, 'demo')
+
+  await advanceTo(clock, 4_000)
+  const before = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const mainOnly = Number((drawingsIn(await before.findAll({ type: 'Svg' })))[0]?.props.height)
+  await before.unmount()
+
+  // Both subagents (a1 at 4.6 s, a2 under it at 6.1 s) are in, and the room
+  // is tall enough for them, not cut off at the main Hub's height.
+  await advanceTo(clock, 7_000)
+  const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const [rest, ...over] = drawingsIn(await after.findAll({ type: 'Svg' }))
+  expect(String(rest?.props.source).split('url(#sH)').length - 1).toBe(3)
+  expect(Number(rest?.props.height)).toBeGreaterThan(mainOnly * 1.5)
+  for (const layer of over) expect(Number(layer.props.height)).toBe(Number(rest?.props.height))
+  // No two drawings ever carry the very same text: the desktop seemed to show
+  // only one of a matching pair, which froze the drawing in the pane.
+  const sources = [rest, ...over].map(one => String(one?.props.source))
+  expect(new Set(sources).size).toBe(sources.length)
+  await after.unmount()
+})
+
+test('a new Node is drawn hidden until its outbound Pulse reaches it', async ($, on) => {
+  const { clock } = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, 'demo')
+  // The first Activity (the model call) has started; its Pulse is out.
+  await advanceTo(clock, 200)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const drawings = drawingsIn(await ui.findAll({ type: 'Svg' }))
+  const newest = String(drawings[drawings.length - 1]?.props.source)
+  expect(newest).toContain('<g class="n h" opacity="0" style="animation:r 250ms')
+  const pulseLayers = (await ui.findAll({ type: 'Svg' })).filter(one => one.props.alt === 'Pulses')
+  expect(pulseLayers.length > 0).toBe(true)
+  await ui.unmount()
 })

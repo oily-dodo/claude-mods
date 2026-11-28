@@ -4,19 +4,24 @@ import { layout } from './layout'
 import type { Layout } from './layout'
 import { LANES } from './model'
 import type { HubView, NodeView, Snapshot } from './model'
+import { applyPivot, pivotTarget } from './pivot'
 import type { PlayingPulse } from './pulses'
 import {
   PALETTE,
   SVG_LIMIT,
   VIEW,
   anchorOf,
+  buildPulseSvg,
   buildSvg,
   chooseNames,
   floorRing,
+  footOf,
   nameBox,
   nodeRadius,
   place,
+  ringCentre,
   ringRadius,
+  routeOf,
   viewBounds,
 } from './svg'
 import type { Lane } from './types'
@@ -289,12 +294,17 @@ test('a crowded Hub casts shadows only under its named and running Nodes', () =>
 test('a Pulse rides the Strand from the Hub to its Node and back; a negative begin continues it mid-flight', () => {
   const drawn = draw(hubView('main', null, { Files: [nodeView('a')] }))
   const hub = drawn.hubs[0]
-  const node = hub?.lanes.find(lane => lane.lane === 'Files')?.nodes[0]
-  if (hub === undefined || node === undefined) throw new Error('no Node drawn')
-  // Both ends as drawn: the Hub and the Node each floating over the floor.
-  const point = (p: { x: number; y: number }) => `${tenth(p.x)} ${tenth(p.y)}`
+  const files = hub?.lanes.find(lane => lane.lane === 'Files')
+  const node = files?.nodes[0]
+  if (hub === undefined || files === undefined || node === undefined) throw new Error('no Node drawn')
+  // The route as drawn: the Hub's foot, where the Node's tether meets the
+  // Files spoke, and the Node floating over the floor.
+  const point = (p: { x: number; y: number }) => `${Math.round(p.x)} ${Math.round(p.y)}`
+  const centre = point(place(hub))
+  const foot = point(place(footOf(hub, files, node)))
   const at = point(place(node, node.r * VIEW.nodeLift))
-  const centre = point(place(hub, hub.r * VIEW.hubLift))
+  const { atFoot } = routeOf(hub, files, node)
+  expect(atFoot > 0 && atFoot < 1).toBe(true)
   const pulse = (extra: Partial<PlayingPulse>): PlayingPulse => ({
     id: 't1',
     hub: 'main',
@@ -310,13 +320,25 @@ test('a Pulse rides the Strand from the Hub to its Node and back; a negative beg
   const outward = svgOf(drawn, [pulse({ begin: -200 })])
   expect(outward).toContain('begin="-200ms"')
   expect(outward).toContain('dur="500ms"')
-  expect(outward).toContain(`path="M${centre} L${at}"`)
-  // It is only visible while it travels.
+  // Out along the spoke to the foot, then up the tether: never straight across.
+  expect(outward).toContain(`path="M${centre}L${foot}L${at}"`)
+  // It is only visible while it travels, shown on the same SMIL clock that
+  // moves it (a CSS clock beside it let it stand at the origin for a frame),
+  // and it stays at its end once there.
   expect(outward).toContain('<set attributeName="opacity" to="1" begin="-200ms" dur="500ms"/>')
+  expect(outward).toContain('dur="500ms" fill="freeze"/>')
+  expect(outward).not.toContain('animation:p')
+  // The Node lights as the Pulse reaches its tether.
+  expect(outward).toContain(`style="animation:f 700ms ${Math.round(-200 + 500 * atFoot)}ms"`)
 
   const inward = svgOf(drawn, [pulse({ direction: 'in', begin: 400 })])
   expect(inward).toContain('begin="400ms"')
-  expect(inward).toContain(`path="M${at} L${centre}"`)
+  expect(inward).toContain(`path="M${at}L${foot}L${centre}"`)
+  // On the way back the Node lights as the Pulse leaves it.
+  expect(inward).toContain('style="animation:f 700ms 400ms"')
+  // A flash long over is not drawn; with no Pulse, no Node is lit.
+  expect(svgOf(drawn, [pulse({ direction: 'in', begin: -2_000 })])).not.toContain('animation:f')
+  expect(svgOf(drawn)).not.toContain('animation:f')
 
   // A failure comes back in its own colour; nothing else does.
   expect(svgOf(drawn, [pulse({ direction: 'in', failed: true })])).toContain(PALETTE.failedPulse)
@@ -326,9 +348,7 @@ test('a Pulse rides the Strand from the Hub to its Node and back; a negative beg
   // A Node merged away: ride the spoke out to the Lane's badge instead. An
   // unknown Hub: nothing.
   const gone = svgOf(drawn, [pulse({ key: 'merged-away' })])
-  const files = hub.lanes.find(lane => lane.lane === 'Files')
-  if (files === undefined) throw new Error('no Files Lane')
-  expect(gone).toContain(`path="M${centre} L${point(place(anchorOf(hub, files)))}"`)
+  expect(gone).toContain(`path="M${centre}L${point(place(anchorOf(hub, files)))}"`)
   expect(svgOf(drawn, [pulse({ hub: 'nobody' })])).not.toContain('<animateMotion')
 })
 
@@ -362,10 +382,31 @@ const worstCase = () => {
 
 test('the most the Viz allows at once (300 Nodes, 120 Pulses, huge labels) still fits the limit with room to spare', () => {
   const { drawn, pulses } = worstCase()
-  const svg = svgOf(drawn, pulses)
-
-  // Measured at 113,558 when this was written, so about 11% of room is left.
+  // The drawing never holds Pulses now: they ride in layers of their own.
+  const svg = svgOf(drawn)
   expect(svg.length).toBeLessThan(SVG_LIMIT * 0.9)
+
+  // And all 120 in one Pulse layer fit with room to spare too.
+  const layer = buildPulseSvg(drawn, pulses, PALETTE, { fill: 0.95 })
+  expect(layer.ok && layer.svg.length < SVG_LIMIT * 0.5).toBe(true)
+})
+
+test('a Node new to the drawing is hidden until its Pulse reaches it, then fades in; a known one waits only for its glow', () => {
+  const drawn = draw(hubView('main', null, { Files: [nodeView('a', { isRunning: true })] }))
+  const at = (reveal: { at: number; isNew: boolean }) => {
+    const built = buildSvg(drawn, [], PALETTE, { reveals: new Map([['main\u0000a', reveal]]) })
+    if (!built.ok) throw new Error('too big')
+    return built.svg
+  }
+
+  // New: the whole Node hidden, fading in 300 ms from the frame's start.
+  expect(at({ at: 300, isNew: true })).toContain('<g class="n h" opacity="0" style="animation:r 250ms 300ms forwards">')
+  // Its Pulse has not left yet: hidden, with no time to show.
+  expect(at({ at: Infinity, isNew: true })).toContain('<g class="n h" opacity="0">')
+  // Known: the Node is seen; only its running glow waits.
+  const known = at({ at: 300, isNew: false })
+  expect(known).toContain('<g class="n h">')
+  expect(known).toContain('fill="url(#sG)" opacity="0" style="animation:r 250ms 300ms forwards"')
 })
 
 test('over the limit, the builder refuses and says by how much, rather than hand back a cut-off picture', () => {
@@ -414,4 +455,27 @@ test('a coordinate that is not a finite number never reaches the SVG as NaN or I
   const svg = svgOf(broken, [])
   expect(svg).not.toContain('NaN')
   expect(svg).not.toContain('Infinity')
+})
+
+test('a Hub slid off the middle keeps every badge on the ring and on its spoke, and its ring shrinks', () => {
+  // Twelve Files Nodes on one side: the ring must reach past them all.
+  const files = Array.from({ length: 12 }, (_, i) => nodeView(`f${i}`))
+  const still = draw(hubView('main', null, { Files: files }))
+  const hub = still.hubs[0]
+  if (hub === undefined) throw new Error('no Hub drawn')
+  const target = pivotTarget(hub, { hubWeight: 4, maxShift: 0.35, deadZone: 0.4 })
+  const slid = applyPivot(still, new Map([['main', target]])).hubs[0]
+  if (slid === undefined) throw new Error('no Hub drawn')
+
+  const radius = ringRadius(slid)
+  expect(radius < ringRadius(hub)).toBe(true)
+  const centre = ringCentre(slid)
+  for (const lane of slid.lanes) {
+    const badge = anchorOf(slid, lane, radius)
+    // On the ring, around its own centre ...
+    expect(Math.abs(Math.hypot(badge.x - centre.x, badge.y - centre.y) - radius) < 1e-6).toBe(true)
+    // ... and straight out from the slid Hub at the Lane's angle.
+    const angle = (Math.atan2(badge.y - slid.y, badge.x - slid.x) * 180) / Math.PI
+    expect(Math.abs((((angle - lane.angle) % 360) + 540) % 360 - 180) < 1e-6).toBe(true)
+  }
 })

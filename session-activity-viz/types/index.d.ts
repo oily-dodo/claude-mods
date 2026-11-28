@@ -63,7 +63,18 @@ export type Layer = { id: number; svg: string; aspect: number }
 // What the pane draws: the latest SVGs, oldest first and stacked, newest on
 // top, so a new one loads over the last instead of the pane going blank; and
 // the banner shown while a budget is blown and the drawing is frozen.
-export type Frame = { layers: Layer[]; banner: string | null }
+//
+// `pulses` are transparent layers over the drawing, each holding the Pulses
+// that started at one draw. One is drawn once and never changed, so a new
+// drawing beneath it cannot restart its Pulses; it goes at `until`, once they
+// have landed.
+export type PulseLayer = Layer & { until: number }
+//
+// `rest` is the drawing that holds the pane's room and takes the pointer
+// (hover names, tooltips): in the flow, under every layer, and replaced (by a
+// copy of the newest layer, while that layer still covers it) when the
+// drawing changes size and once it rests. `layers` are laid over it.
+export type Frame = { rest: Layer | null; layers: Layer[]; pulses: PulseLayer[]; banner: string | null }
 
 declare module 'claude-code' {
   interface PluginState {

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Hook, Register } from 'claude-code'
 
-import type { Frame } from '../types'
+import type { Frame, Layer } from '../types'
 import { toActivity } from './lib/activity'
 import type { ToolCall } from './lib/activity'
 import { SCENARIOS, isScenario, lengthOf, script } from './lib/demo'
@@ -25,9 +25,17 @@ import {
   sweep,
 } from './lib/model'
 import type { Model, Result } from './lib/model'
-import { createPulses, play, request } from './lib/pulses'
+import type { Point } from './lib/layout'
+import { applyPivot, holdPivot, pivotTarget } from './lib/pivot'
+import type { PivotTuning } from './lib/pivot'
+import { fanTarget, holdFan } from './lib/fan'
+import type { FanTuning } from './lib/fan'
+import { createMotion } from './lib/tween'
+import type { MotionTuning, Tween } from './lib/tween'
+import { PULSE, createPulses, play, request } from './lib/pulses'
 import type { PulseState } from './lib/pulses'
-import { PALETTE, SVG_LIMIT, buildSvg } from './lib/svg'
+import { PALETTE, SVG_LIMIT, buildPulseSvg, buildSvg } from './lib/svg'
+import type { Reveal } from './lib/svg'
 
 // The wiring of the Viz. Every tunable lives here; the logic it calls is pure
 // and lives in ./lib. Every hook is passive (ADR-0001): it records, swallows
@@ -48,8 +56,16 @@ const GEOMETRY_OVERRIDES: Partial<typeof GEOMETRY> = {
   // (26), so they spread over the floor instead of crowding the Hub.
   firstRow: 100,
   pitch: 34,
+  // Each Node is pushed out along its strand by up to 2.5 rows past its own,
+  // and nudged sideways, by its key (0 in layout.ts): scattered, not in rows.
+  scatter: 2.5,
 }
 Object.assign(GEOMETRY, GEOMETRY_OVERRIDES)
+
+// How fast a Pulse travels, against the 500 ms each way in pulses.ts: 0.7 is
+// 70% of that speed, so each way takes about 714 ms.
+const PULSE_SPEED = 0.3
+Object.assign(PULSE, { travelMs: Math.round(500 / PULSE_SPEED) })
 
 const DRAWING = {
   // The share of the pane's width the drawing takes, centred. As it grows
@@ -60,6 +76,40 @@ const DRAWING = {
   // Measured on the desktop: 102 columns were about 890 px (8.7 a column);
   // kept just under, so the SVG is never wider than the pane.
   pxPerColumn: 8.6,
+}
+
+// The pivot: each Hub slides off the middle of its outer ring, away from where
+// its Nodes crowd (see lib/pivot.ts).
+const PIVOT: PivotTuning = {
+  // The Hub weighs as much as this many Nodes, so a few Nodes barely move it.
+  hubWeight: 4,
+  // At most this share of the farthest Node's distance. More bunches the
+  // badges on the side it slides toward.
+  maxShift: 0.35,
+  // It moves once where it should be is 0.4 Hub radii from where it is.
+  deadZone: 0.4,
+}
+
+// The fan: each Lane's slice of the circle sized by how busy it is, so a
+// crowded Lane widens and quiet ones close up (see lib/fan.ts).
+const FAN: FanTuning = {
+  // Half even, half by use.
+  strength: 0.6,
+  // A quiet Lane keeps at least this many degrees (40 in the even fan).
+  minWidth: 22,
+  // A Lane twice as busy gets about 1.7 times the room.
+  power: 0.75,
+  // Widths change once one is 3 degrees off.
+  deadZone: 3,
+}
+
+// Whatever moves (a Hub on its pivot, a Node as its row reflows or its Lane
+// turns, the view as the drawing grows) slides there inside the drawing, at
+// the browser's own frame rate, never by redrawing (see lib/tween.ts).
+const MOTION: MotionTuning = {
+  durMs: 450,
+  // Under a unit (about a pixel) is not worth sliding.
+  minMove: 0.5,
 }
 
 const BUDGET = {
@@ -87,6 +137,21 @@ const TIMING = {
   // ... and once no new one has come for this long, the ones under the top
   // are dropped, so an old drawing never shows past the edge of a new one.
   settleMs: 600,
+  // A new rest drawing (see `settle`) stays covered this long: time to load
+  // and play out its slides unseen, before the layers over it are let go.
+  restCoverMs: 900,
+  // About how long a new drawing takes to reach the screen after it is
+  // built; its slides are timed for then. Pulses do not depend on it: each
+  // batch is drawn once in a layer of its own and starts when that loads.
+  frameLoadMs: 140,
+  // Each new drawing fades in over the one under it for this long.
+  fadeInMs: 150,
+  // Pulses asked for are batched: a new Pulse layer at most this often, all
+  // that started since in it. Longer means fewer layers, later Pulses.
+  pulseBatchMs: 250,
+  // Most Pulse layers over the drawing at once (each gone once its Pulses
+  // land). While at it, new Pulses wait for one to go.
+  pulseLayers: 16,
 }
 
 // ---- State ------------------------------------------------------------------
@@ -108,8 +173,8 @@ const pulsesAtom = atom(
 )
 const frameAtom = atom(
   { plugin: 'session-activity-viz', key: 'frame' } as const,
-  { layers: [], banner: null } as Frame,
-  { shape: 'frame-3' },
+  { rest: null, layers: [], pulses: [], banner: null } as Frame,
+  { shape: 'frame-5' },
 )
 
 type Host = Parameters<Hook<'session.start'>>[0]
@@ -130,8 +195,25 @@ let pulses: PulseState = createPulses()
 let isOpen = false
 // The budget that froze the drawing, said in words; null while drawing.
 let frozen: string | null = null
-let lastFrame: Frame = { layers: [], banner: null }
+let lastFrame: Frame = { rest: null, layers: [], pulses: [], banner: null }
+// When the rest drawing was last replaced (see `settle`).
+let restSince = -Infinity
+
+// A Node waits for its outbound Pulse: it is not seen lit (or, new, at all)
+// before the Pulse reaches it. By Hub id and Node key: when the Pulse
+// arrives, on the clock (Infinity while it waits to leave); which of those
+// Nodes were new to the drawing; and the Nodes the last drawing held.
+const nodeKey = (hub: string, key: string): string => `${hub}\u0000${key}`
+let arrivals = new Map<string, number>()
+let waitingNew = new Set<string>()
+let drawnNodes = new Set<string>()
+function awaitPulse(key: string, arrives: number): void {
+  arrivals.set(key, arrives)
+  if (!drawnNodes.has(key)) waitingNew.add(key)
+}
 let settleTimer: Timer | null = null
+// Wakes a flush when the oldest Pulse layer is over, to take it away.
+let pulseTimer: Timer | null = null
 // The pane's width in columns when it was last drawn, for `/viz stats`. A
 // module variable: a drawing may not write `$.state`.
 let paneColumns: number | null = null
@@ -145,6 +227,30 @@ let meter = createMeter(0)
 let drawn = { chars: 0, nodes: 0, merged: 0, hubs: 0, playing: 0 }
 let recordingErrors = 0
 let lastError: string | null = null
+// Where each Hub has slid to, and each Hub's Lane widths, by Hub id; and the
+// slides the last frame drew. Module variables: after a reload everything
+// starts where it should be, with no slide.
+let pivots = new Map<string, Point>()
+let fans = new Map<string, number[]>()
+let tweens = new Map<string, Tween>()
+
+// Each Hub's pivot, held until the pull is worth moving for; Hubs gone are forgotten.
+function steer(drawnHubs: ReturnType<typeof layout>['hubs']): Map<string, Point> {
+  const next = new Map<string, Point>()
+  for (const hub of drawnHubs) next.set(hub.id, holdPivot(pivots.get(hub.id), pivotTarget(hub, PIVOT), hub.r, PIVOT))
+  pivots = next
+
+  return next
+}
+
+// Each Hub's Lane widths, held the same way.
+function spread(viewHubs: ReturnType<typeof snapshot>['hubs']): Map<string, number[]> {
+  const next = new Map<string, number[]>()
+  for (const hub of viewHubs) next.set(hub.id, holdFan(fans.get(hub.id), fanTarget(hub.lanes, FAN), FAN))
+  fans = next
+
+  return next
+}
 
 // The clock, read from `$.clock` at each timer and session start, and carried
 // forward in between by `performance.now()`, so a handler never waits for it.
@@ -249,14 +355,77 @@ async function flush($: Host): Promise<void> {
   model = sweep(model, at)
 
   if (isOpen) {
-    const played = play(pulses, at)
+    // The drawing's slides are timed for when it reaches the screen.
+    const shownAt = at + TIMING.frameLoadMs
+    // Pulse layers whose Pulses have all landed are taken away.
+    let pulseLayers = lastFrame.pulses.filter(layer => layer.until > at)
+    // Waiting Pulses start only when a new layer may go out; until then they
+    // wait, and a flush is asked for when it may.
+    const lastLayerAt = lastFrame.pulses[lastFrame.pulses.length - 1]?.id ?? -Infinity
+    const batchWait = lastLayerAt + TIMING.pulseBatchMs - at
+    const mayLaunch = batchWait <= 0 && pulseLayers.length < TIMING.pulseLayers
+    const played = mayLaunch ? play(pulses, at) : { state: pulses, frame: [], started: [] }
     pulses = played.state
-    const top = lastFrame.layers[lastFrame.layers.length - 1]
-    let svg = top?.svg ?? ''
+    if (!mayLaunch && pulses.waiting.length > 0 && batchWait > 0) {
+      $.clock.after(Math.ceil(batchWait), () => schedule($))
+    }
+    // What is on screen now: the newest layer, or the rest drawing once they
+    // have all been let go.
+    const top = lastFrame.layers[lastFrame.layers.length - 1] ?? lastFrame.rest ?? undefined
+    let svg = plainSvg(top)
     let aspect = top?.aspect ?? 1
     if (frozen === null) {
       const view = snapshot(model, at)
-      const built = buildSvg(layout(view), played.frame, COLORS, { fill: DRAWING.fill })
+      const laid = layout(view, spread(view.hubs))
+      const drawnLayout = applyPivot(laid, steer(laid.hubs))
+      // The Pulses that started now, in one new layer, drawn once. Each
+      // outbound one's Node waits for it (see `reveals` below).
+      if (played.started.length > 0) {
+        const layer = buildPulseSvg(drawnLayout, played.started, COLORS, { fill: DRAWING.fill })
+        if (layer.ok && pulseLayers.length < TIMING.pulseLayers) {
+          pulseLayers = [...pulseLayers, { id: at, svg: layer.svg, aspect: layer.aspect, until: at + (layer.until ?? 0) }]
+          for (const pulse of played.started) {
+            if (pulse.direction === 'out') awaitPulse(nodeKey(pulse.hub, pulse.key), at + TIMING.frameLoadMs + pulse.begin + pulse.dur)
+          }
+        } else {
+          pulses = { ...pulses, dropped: pulses.dropped + played.started.length }
+          for (const pulse of played.started) arrivals.delete(nodeKey(pulse.hub, pulse.key))
+        }
+      }
+      // An outbound Pulse still waiting to leave: its Node waits too.
+      for (const pulse of pulses.waiting) {
+        const key = nodeKey(pulse.hub, pulse.key)
+        if (pulse.direction === 'out' && !arrivals.has(key)) awaitPulse(key, Infinity)
+      }
+      const reveals = new Map<string, Reveal>()
+      for (const [key, arrives] of arrivals) {
+        if (arrives <= shownAt) {
+          arrivals.delete(key)
+          waitingNew.delete(key)
+        } else {
+          reveals.set(key, { at: arrives - shownAt, isNew: waitingNew.has(key) })
+        }
+      }
+
+      const motion = createMotion(tweens, shownAt, MOTION)
+      // The drawing holds no Pulses: they are in layers of their own (above),
+      // so redrawing it never touches one in flight.
+      let built = buildSvg(drawnLayout, [], COLORS, {
+        fill: DRAWING.fill,
+        motion,
+        fadeInMs: TIMING.fadeInMs,
+        reveals,
+      })
+      // The slides cost room in the SVG: past the limit, the frame is drawn
+      // without them, and the next starts from where things are.
+      tweens = motion.tweens
+      if (!built.ok) {
+        tweens = new Map()
+        built = buildSvg(drawnLayout, [], COLORS, { fill: DRAWING.fill, fadeInMs: TIMING.fadeInMs, reveals })
+      }
+      drawnNodes = new Set(
+        drawnLayout.hubs.flatMap(hub => hub.lanes.flatMap(lane => lane.nodes.map(node => nodeKey(hub.id, node.key)))),
+      )
       const slow = p95(meter)
       if (!built.ok) {
         frozen = `the SVG is ${count(built.chars)} characters, over the ${count(built.limit)} limit`
@@ -281,15 +450,35 @@ async function flush($: Host): Promise<void> {
     const banner =
       frozen === null ? null : `Frozen: ${frozen}. Collection goes on; /viz resumes drawing.`
     // An unchanged drawing is not sent again, so an idle pane costs nothing.
-    if (svg !== (top?.svg ?? '') || banner !== lastFrame.banner) {
-      const layers =
-        svg === (top?.svg ?? '') || svg === ''
-          ? lastFrame.layers
-          : [...lastFrame.layers, { id: at, svg, aspect }].slice(-TIMING.layers)
-      lastFrame = { layers, banner }
+    const pulsesChanged =
+      pulseLayers.length !== lastFrame.pulses.length ||
+      pulseLayers.some((layer, i) => layer.id !== lastFrame.pulses[i]?.id)
+    if (svg !== plainSvg(top) || banner !== lastFrame.banner || pulsesChanged) {
+      const isNewDrawing = svg !== plainSvg(top) && svg !== ''
+      const newest = { id: at, svg, aspect }
+      const layers = isNewDrawing ? [...lastFrame.layers, newest].slice(-TIMING.layers) : lastFrame.layers
+      // The rest drawing holds the room, so when the drawing changes size (a
+      // subagent opens or goes) it is replaced at once by a copy of the
+      // newest, which loads under that newest one and is never seen loading.
+      let rest = lastFrame.rest
+      if (isNewDrawing && (rest === null || Math.abs(rest.aspect - aspect) > 1e-6)) {
+        rest = restOf(newest)
+        restSince = at
+      }
+      lastFrame = { rest, layers, pulses: pulseLayers, banner }
       noteRedraw(meter, at)
       await update($, frameAtom, () => lastFrame)
-      settle($)
+      if (isNewDrawing) settle($)
+    }
+    // Take the oldest Pulse layer away once its Pulses have landed.
+    pulseTimer?.cancel()
+    pulseTimer = null
+    const nextGone = Math.min(...pulseLayers.map(layer => layer.until))
+    if (Number.isFinite(nextGone)) {
+      pulseTimer = $.clock.after(Math.max(0, Math.ceil(nextGone - at)), () => {
+        pulseTimer = null
+        schedule($)
+      })
     }
   }
 
@@ -298,14 +487,38 @@ async function flush($: Host): Promise<void> {
   await update($, pulsesAtom, () => pulses)
 }
 
-// Once the drawing has rested, only the top layer is kept. Its key does not
-// change, so the surface keeps its frame and nothing reloads.
-function settle($: Host): void {
+// The rest drawing as a copy of `layer`, with the same id (so it is known as
+// that layer's copy) but text of its own: the desktop seems to show only one
+// of two SVGs with the very same text, so a copy that matched the layer over
+// it froze the drawing. `plainSvg` undoes the mark, to compare drawings.
+const REST_MARK = '<desc>rest</desc>'
+const restOf = (layer: Layer): Layer => ({ ...layer, svg: layer.svg.replace(/<\/svg>$/, `${REST_MARK}</svg>`) })
+const plainSvg = (layer: Layer | undefined): string => (layer === undefined ? '' : layer.svg.replace(REST_MARK, ''))
+
+// Once the drawing has rested, the rest drawing becomes a copy of the newest
+// layer (loading under it, unseen), and once that copy has had time to load
+// and play out its slides, every layer over it is let go. No drawing ever
+// moves into or out of the flow: the desktop would reload it, and blink.
+function settle($: Host, after = TIMING.settleMs): void {
   settleTimer?.cancel()
-  settleTimer = $.clock.after(TIMING.settleMs, () => {
+  settleTimer = $.clock.after(after, () => {
     settleTimer = null
-    if (lastFrame.layers.length <= 1) return
-    lastFrame = { ...lastFrame, layers: lastFrame.layers.slice(-1) }
+    const top = lastFrame.layers[lastFrame.layers.length - 1]
+    if (top === undefined) return
+    const at = now()
+    if (lastFrame.rest?.id !== top.id) {
+      lastFrame = { ...lastFrame, rest: restOf(top) }
+      restSince = at
+      update($, frameAtom, () => lastFrame).catch(noteError)
+      settle($, TIMING.restCoverMs)
+      return
+    }
+    const left = restSince + TIMING.restCoverMs - at
+    if (left > 0) {
+      settle($, Math.ceil(left))
+      return
+    }
+    lastFrame = { ...lastFrame, layers: [] }
     update($, frameAtom, () => lastFrame).catch(noteError)
   })
 }
@@ -327,6 +540,8 @@ function closed(): void {
   idleTimer?.cancel()
   idleTimer = null
   pulses = { ...pulses, waiting: [], playing: [] }
+  arrivals = new Map()
+  waitingNew = new Set()
 }
 
 const isShown = async ($: Host): Promise<boolean> =>
@@ -536,17 +751,32 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         {frame.banner !== null && <Text bold>{frame.banner}</Text>}
-        {frame.layers.length === 0 ? (
+        {frame.rest === null ? (
           <Text dimColor>No Activity yet. Try /viz demo.</Text>
         ) : (
-          // The oldest layer holds the room; each newer one is painted over it.
-          // Each is keyed by when it was made, so a layer the surface already
-          // shows keeps its frame from one draw to the next.
+          // Each drawing is keyed by when it was made, so one the surface
+          // already shows keeps its frame from one draw to the next.
           <Box>
-            {frame.layers.map((layer, index) => (
+            {/* The drawings, in a group of their own: a new one is added inside
+                it, so it can never land on top of the Pulse layers. The rest
+                drawing is in the flow: it holds the room (always the newest
+                drawing's size) and takes the pointer, for hover names and
+                tooltips. The newer layers are laid over it. No drawing ever
+                moves into or out of the flow: the desktop reloads one that does. */}
+            <Box>
+            <Box key={`rest-${frame.rest.id}`} position="relative">
+              <Svg
+                source={frame.rest.svg}
+                width={width}
+                height={Math.max(60, Math.round(width * frame.rest.aspect))}
+                alt="The Viz: the session's Activity, drawn as Pulses along Strands"
+                isInteractive
+              />
+            </Box>
+            {frame.layers.map(layer => (
               <Box
                 key={`frame-${layer.id}`}
-                position={index === 0 ? 'relative' : 'absolute'}
+                position="absolute"
                 top={0}
                 left={0}
               >
@@ -559,6 +789,25 @@ export const register: Register = on => {
                 />
               </Box>
             ))}
+            </Box>
+            {/* Over the drawings, always after them, each batch of Pulses in a
+                transparent layer of its own, keyed so the surface never reloads
+                it while it plays. It spans the drawings (all four offsets): with
+                only its layers, themselves out of the flow, it would have no size
+                and clip them all away. */}
+            <Box key="pulses" position="absolute" top={0} left={0} right={0} bottom={0}>
+              {frame.pulses.map(layer => (
+                <Box key={`pulse-${layer.id}`} position="absolute" top={0} left={0}>
+                  <Svg
+                    source={layer.svg}
+                    width={width}
+                    height={Math.max(60, Math.round(width * layer.aspect))}
+                    alt="Pulses"
+                    isInteractive
+                  />
+                </Box>
+              ))}
+            </Box>
           </Box>
         )}
       </Box>

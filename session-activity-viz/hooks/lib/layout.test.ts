@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { layout } from './layout'
+import { GEOMETRY, layout } from './layout'
 import type { Layout, Point } from './layout'
 import { LANES } from './model'
 import type { HubView, NodeView, Snapshot } from './model'
@@ -196,7 +196,7 @@ test('the same Snapshot always gives the same drawing, with only finite numbers'
 
 const hubOf = (drawn: Layout, id: string) => drawn.hubs.find(hub => hub.id === id)
 
-test("a subagent's Hub is smaller and sits past the end of its parent's Agents Lane, in that Lane's direction", () => {
+test("a subagent's Hub is smaller and sits straight below its parent, past everything its parent draws", () => {
   const drawn = layout(
     snap(
       hubView('main', null, { Agents: ['a1'], Files: ['x'] }),
@@ -205,18 +205,20 @@ test("a subagent's Hub is smaller and sits past the end of its parent's Agents L
   )
   const main = hubOf(drawn, 'main')
   const child = hubOf(drawn, 'a1')
-  const agents = laneOf(drawn, 'Agents')
-  if (main === undefined || child === undefined || agents === undefined) {
-    throw new Error('expected main, a1 and an Agents Lane')
-  }
+  if (main === undefined || child === undefined) throw new Error('expected main and a1')
 
   expect(child.r).toBeLessThan(main.r)
   expect(child.lanes).toHaveLength(LANES.length)
   expect(child.parent).toBe('main')
-  for (const node of agents.nodes) {
-    expect(distance(main, child) - child.r).toBeGreaterThan(distance(main, node) + node.r)
+  // Below, not beside: the drawing grows taller, not wider.
+  expect(Math.abs(child.x - main.x)).toBeLessThan(1e-9)
+  for (const node of main.lanes.flatMap(lane => lane.nodes)) {
+    expect(child.y - child.r).toBeGreaterThan(node.y + node.r)
   }
-  expect(degreesOff(main, child, agents.angle)).toBeLessThan(360 / LANES.length / 2)
+  // Agents is the Lane pointing most nearly down.
+  const agents = laneOf(drawn, 'Agents')
+  const down = (angle: number): number => Math.sin((angle * Math.PI) / 180)
+  expect(main.lanes.every(lane => down(lane.angle) <= down(agents?.angle ?? 0) + 1e-9)).toBe(true)
 })
 
 test('with subagents, siblings and a grandchild included, no two circles touch', () => {
@@ -240,35 +242,46 @@ test('with subagents, siblings and a grandchild included, no two circles touch',
   expect(overlaps(drawn)).toEqual([])
 })
 
-test("subagent Hubs sit beside their parent's Agents line, alternating sides, and stay in its slice", () => {
-  const drawn = layout(
-    snap(
-      hubView('main', null, { Agents: ['a1', 'a2', 'a3'] }),
-      hubView('a1', 'main', { Files: ['x'] }),
-      hubView('a2', 'main', { Files: ['y'] }),
-      hubView('a3', 'main'),
-    ),
-  )
-  const main = hubOf(drawn, 'main')
-  const agents = laneOf(drawn, 'Agents')
-  if (main === undefined || agents === undefined) throw new Error('no main Hub')
+test('sibling subagents sit side by side under their parent while they fit its width, else one below another', () => {
+  const twoUnder = (files: number) =>
+    layout(
+      snap(
+        hubView('main', null, { Agents: ['a1', 'a2'], Files: Array.from({ length: files }, (_, n) => `f${n}`) }),
+        hubView('a1', 'main', { Files: ['x'] }),
+        hubView('a2', 'main', { Files: ['y'] }),
+      ),
+    )
+  const widthOf = (drawn: Layout) => drawn.bounds.maxX - drawn.bounds.minX
+  const mainAlone = (files: number) =>
+    layout(snap(hubView('main', null, { Agents: ['a1', 'a2'], Files: Array.from({ length: files }, (_, n) => `f${n}`) })))
 
-  const radians = (agents.angle * Math.PI) / 180
-  // Positive on one side of the Agents line, negative on the other, 0 on it.
-  const side = (id: string) => {
-    const child = hubOf(drawn, id)
-    if (child === undefined) throw new Error(`no Hub ${id}`)
-    return Math.cos(radians) * (child.y - main.y) - Math.sin(radians) * (child.x - main.x)
-  }
+  // A quiet parent is too narrow for two: the second goes below the first.
+  const narrow = twoUnder(0)
+  const [n1, n2] = ['a1', 'a2'].map(id => hubOf(narrow, id))
+  expect(n1?.x).toBe(n2?.x)
+  expect((n2?.y ?? 0) > (n1?.y ?? 0)).toBe(true)
 
-  expect(Math.abs(side('a1'))).toBeGreaterThan(1)
-  expect(Math.sign(side('a2'))).toBe(-Math.sign(side('a1')))
-  expect(Math.sign(side('a3'))).toBe(Math.sign(side('a1')))
-  for (const id of ['a1', 'a2', 'a3']) {
-    const child = hubOf(drawn, id)
-    if (child !== undefined) {
-      expect(degreesOff(main, child, agents.angle)).toBeLessThan(360 / LANES.length / 2)
+  // A busy, wide parent fits both in one row, centred under it.
+  const wide = twoUnder(120)
+  const main = hubOf(wide, 'main')
+  const [w1, w2] = ['a1', 'a2'].map(id => hubOf(wide, id))
+  if (main === undefined || w1 === undefined || w2 === undefined) throw new Error('missing Hubs')
+  expect(w1.y).toBe(w2.y)
+  expect(w1.x < main.x && w2.x > main.x).toBe(true)
+  expect(Math.abs(w1.x - main.x + (w2.x - main.x))).toBeLessThan(1e-9)
+
+  // Either way the subagents stay inside the width the parent draws, with
+  // its outer ring: nothing is scaled down to make room for them.
+  for (const [drawn, files] of [[narrow, 0], [wide, 120]] as const) {
+    const parent = hubOf(drawn, 'main')
+    if (parent === undefined) throw new Error('no main Hub')
+    const farthest = Math.max(0, ...parent.lanes.flatMap(lane => lane.nodes.map(node => distance(parent, node) + node.r)))
+    const ring = Math.max(farthest + parent.r * GEOMETRY.ringRoom, parent.r * GEOMETRY.ringReach)
+    for (const hub of drawn.hubs.filter(one => one.id !== 'main')) {
+      expect(Math.abs(hub.x - parent.x) + hub.r).toBeLessThan(ring)
     }
+    expect(widthOf(drawn)).toBeLessThan(widthOf(mainAlone(files)) + 2 * parent.r * GEOMETRY.ringRoom)
+    expect(overlaps(drawn)).toEqual([])
   }
 })
 

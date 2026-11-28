@@ -8,9 +8,10 @@ export const LANES: readonly Lane[] = [
   'Files',
   'Shell',
   'Web',
-  'Hooks',
-  'MCP',
+  // Agents points down, toward the subagents drawn below the Hub.
   'Agents',
+  'MCP',
+  'Hooks',
   'Skills',
   'Permissions',
 ]

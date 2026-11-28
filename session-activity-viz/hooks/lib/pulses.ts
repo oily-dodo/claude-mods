@@ -53,8 +53,9 @@ export function request(state: PulseState, pulse: PulseRequest): PulseState {
 export function play(
   state: PulseState,
   now: number,
-): { state: PulseState; frame: PlayingPulse[] } {
+): { state: PulseState; frame: PlayingPulse[]; started: PlayingPulse[] } {
   const all = state.playing.filter(pulse => now < pulse.startedAt + PULSE.travelMs)
+  const fresh = new Set<Started>()
   let dropped = state.dropped
   for (const pulse of state.waiting) {
     // Past the cap a Pulse is dropped, not queued: a queue would make every
@@ -70,16 +71,22 @@ export function play(
         ? all.find(other => other.id === pulse.id && other.direction === 'out')
         : undefined
     const startedAt = outbound ? Math.max(now, outbound.startedAt + PULSE.travelMs) : now
-    all.push({ ...pulse, startedAt })
+    const started = { ...pulse, startedAt }
+    fresh.add(started)
+    all.push(started)
   }
   const playing = all.filter(pulse => now < pulse.startedAt + PULSE.travelMs)
+  const toFrame = ({ startedAt, ...pulse }: Started): PlayingPulse => ({
+    ...pulse,
+    begin: startedAt - now,
+    dur: PULSE.travelMs,
+  })
 
   return {
     state: { waiting: [], playing, dropped },
-    frame: playing.map(({ startedAt, ...pulse }) => ({
-      ...pulse,
-      begin: startedAt - now,
-      dur: PULSE.travelMs,
-    })),
+    frame: playing.map(toFrame),
+    // Only the Pulses that started at this draw: drawn once, in a layer of
+    // their own that is never redrawn, so nothing can restart them.
+    started: playing.filter(pulse => fresh.has(pulse)).map(toFrame),
   }
 }

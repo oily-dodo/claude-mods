@@ -1,5 +1,9 @@
 # Phase 3 handoff: the `/viz` pane on the desktop
 
+> **Superseded** by `phase-4-handoff.md` (2026-11-28). Both open issues
+> below are fixed, and several "desktop behaviours" here were wrong; see
+> `phase-3-findings.md`, "Second session".
+
 Written 2026-11-27 at the end of a long session, for a fresh session to pick up.
 Read this first, then `phase-3-findings.md` (the spike as it stood before this
 session).

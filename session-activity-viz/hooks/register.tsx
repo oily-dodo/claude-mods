@@ -16,16 +16,17 @@ import {
   perSecond,
 } from './lib/meter'
 import {
+  MAIN,
   createModel,
-  endHub,
+  endAgent,
   finish,
   record,
   snapshot,
-  spawnHub,
+  spawnAgent,
   sweep,
 } from './lib/model'
 import type { Model, Result } from './lib/model'
-import type { Point } from './lib/layout'
+import type { Bounds, Point } from './lib/layout'
 import { applyPivot, holdPivot, pivotTarget } from './lib/pivot'
 import type { PivotTuning } from './lib/pivot'
 import { fanTarget, holdFan } from './lib/fan'
@@ -34,8 +35,9 @@ import { createMotion } from './lib/tween'
 import type { MotionTuning, Tween } from './lib/tween'
 import { PULSE, createPulses, play, request } from './lib/pulses'
 import type { PulseState } from './lib/pulses'
-import { PALETTE, SVG_LIMIT, buildPulseSvg, buildSvg } from './lib/svg'
+import { PALETTE, SVG_LIMIT, buildPulseSvg, buildSvg, unionBounds, viewBounds } from './lib/svg'
 import type { Reveal } from './lib/svg'
+import { ERROR_COLOR, OK_COLOR, tookColor } from './lib/table'
 
 // The wiring of the Viz. Every tunable lives here; the logic it calls is pure
 // and lives in ./lib. Every hook is passive (ADR-0001): it records, swallows
@@ -152,6 +154,10 @@ const TIMING = {
   // Most Pulse layers over the drawing at once (each gone once its Pulses
   // land). While at it, new Pulses wait for one to go.
   pulseLayers: 16,
+  // The view only grows while things arrive, so the plate never zooms in and
+  // out frame by frame; once it has not had to grow for this long, it closes
+  // in on the drawing again (one smooth zoom).
+  viewRelaxMs: 8_000,
 }
 
 // ---- State ------------------------------------------------------------------
@@ -164,7 +170,7 @@ const TITLE = 'Viz'
 const modelAtom = atom(
   { plugin: 'session-activity-viz', key: 'model' } as const,
   createModel(),
-  { shape: 'model-1' },
+  { shape: 'model-3' },
 )
 const pulsesAtom = atom(
   { plugin: 'session-activity-viz', key: 'pulses' } as const,
@@ -173,8 +179,8 @@ const pulsesAtom = atom(
 )
 const frameAtom = atom(
   { plugin: 'session-activity-viz', key: 'frame' } as const,
-  { rest: null, layers: [], pulses: [], banner: null } as Frame,
-  { shape: 'frame-5' },
+  { rest: null, layers: [], pulses: [], banner: null, log: [] } as Frame,
+  { shape: 'frame-6' },
 )
 
 type Host = Parameters<Hook<'session.start'>>[0]
@@ -193,9 +199,12 @@ let model: Model = createModel()
 let pulses: PulseState = createPulses()
 
 let isOpen = false
+// The subagents each call spawned, by that call's id, until it returns: one
+// for an Agent call, several for a Workflow call (its agents share its id).
+const spawnedBy = new Map<string, Set<string>>()
 // The budget that froze the drawing, said in words; null while drawing.
 let frozen: string | null = null
-let lastFrame: Frame = { rest: null, layers: [], pulses: [], banner: null }
+let lastFrame: Frame = { rest: null, layers: [], pulses: [], banner: null, log: [] }
 // When the rest drawing was last replaced (see `settle`).
 let restSince = -Infinity
 
@@ -233,6 +242,25 @@ let lastError: string | null = null
 let pivots = new Map<string, Point>()
 let fans = new Map<string, number[]>()
 let tweens = new Map<string, Tween>()
+// The view box held around the drawing, and when it last had to grow.
+let held: { bounds: Bounds; grewAt: number } | null = null
+
+const sameBounds = (a: Bounds, b: Bounds): boolean =>
+  a.minX === b.minX && a.minY === b.minY && a.maxX === b.maxX && a.maxY === b.maxY
+
+// The view for this frame: the held box, grown to take in the drawing, or
+// closed in on it once it has not grown for `viewRelaxMs`.
+function holdView(tight: Bounds, at: number): Bounds {
+  if (held === null) {
+    held = { bounds: tight, grewAt: at }
+  } else {
+    const grown = unionBounds(held.bounds, tight)
+    if (!sameBounds(grown, held.bounds)) held = { bounds: grown, grewAt: at }
+    else if (at - held.grewAt >= TIMING.viewRelaxMs && !sameBounds(tight, held.bounds)) held = { bounds: tight, grewAt: at }
+  }
+
+  return held.bounds
+}
 
 // Each Hub's pivot, held until the pull is worth moving for; Hubs gone are forgotten.
 function steer(drawnHubs: ReturnType<typeof layout>['hubs']): Map<string, Point> {
@@ -283,7 +311,8 @@ function ingest($: Host, change: Applied, at: number): void {
         if (isOpen) {
           pulses = request(pulses, {
             id: activity.id,
-            hub: activity.agentId ?? 'main',
+            // Every call rides the one Hub, whichever agent made it.
+            hub: MAIN,
             lane: activity.lane,
             key: activity.key,
             direction: 'out',
@@ -308,10 +337,10 @@ function ingest($: Host, change: Applied, at: number): void {
         break
       }
       case 'spawn':
-        model = spawnHub(model, change.hub, change.parent, at)
+        model = spawnAgent(model, change.hub, change.parent === MAIN ? null : change.parent, change.type, at)
         break
       case 'endHub':
-        model = endHub(model, change.hub, at)
+        model = endAgent(model, change.hub, at)
         break
     }
     noteEvent(meter, at)
@@ -373,15 +402,22 @@ async function flush($: Host): Promise<void> {
     // have all been let go.
     const top = lastFrame.layers[lastFrame.layers.length - 1] ?? lastFrame.rest ?? undefined
     let svg = plainSvg(top)
+    // The table under the drawing: kept as it was while the drawing is frozen.
+    let log = lastFrame.log
     let aspect = top?.aspect ?? 1
-    if (frozen === null) {
+    // Nothing is drawn until there is something to draw: an empty drawing
+    // has a tiny view, and the first real one would zoom out from it, the Hub
+    // filling the pane for a moment.
+    if (frozen === null && model.hubs.length > 0) {
       const view = snapshot(model, at)
+      log = view.log
       const laid = layout(view, spread(view.hubs))
       const drawnLayout = applyPivot(laid, steer(laid.hubs))
+      const hold = holdView(viewBounds(drawnLayout), at)
       // The Pulses that started now, in one new layer, drawn once. Each
       // outbound one's Node waits for it (see `reveals` below).
       if (played.started.length > 0) {
-        const layer = buildPulseSvg(drawnLayout, played.started, COLORS, { fill: DRAWING.fill })
+        const layer = buildPulseSvg(drawnLayout, played.started, COLORS, { fill: DRAWING.fill, hold })
         if (layer.ok && pulseLayers.length < TIMING.pulseLayers) {
           pulseLayers = [...pulseLayers, { id: at, svg: layer.svg, aspect: layer.aspect, until: at + (layer.until ?? 0) }]
           for (const pulse of played.started) {
@@ -415,13 +451,15 @@ async function flush($: Host): Promise<void> {
         motion,
         fadeInMs: TIMING.fadeInMs,
         reveals,
+        agents: view.agents,
+        hold,
       })
       // The slides cost room in the SVG: past the limit, the frame is drawn
       // without them, and the next starts from where things are.
       tweens = motion.tweens
       if (!built.ok) {
         tweens = new Map()
-        built = buildSvg(drawnLayout, [], COLORS, { fill: DRAWING.fill, fadeInMs: TIMING.fadeInMs, reveals })
+        built = buildSvg(drawnLayout, [], COLORS, { fill: DRAWING.fill, fadeInMs: TIMING.fadeInMs, reveals, agents: view.agents, hold })
       }
       drawnNodes = new Set(
         drawnLayout.hubs.flatMap(hub => hub.lanes.flatMap(lane => lane.nodes.map(node => nodeKey(hub.id, node.key)))),
@@ -453,7 +491,8 @@ async function flush($: Host): Promise<void> {
     const pulsesChanged =
       pulseLayers.length !== lastFrame.pulses.length ||
       pulseLayers.some((layer, i) => layer.id !== lastFrame.pulses[i]?.id)
-    if (svg !== plainSvg(top) || banner !== lastFrame.banner || pulsesChanged) {
+    const logChanged = JSON.stringify(log) !== JSON.stringify(lastFrame.log)
+    if (svg !== plainSvg(top) || banner !== lastFrame.banner || pulsesChanged || logChanged) {
       const isNewDrawing = svg !== plainSvg(top) && svg !== ''
       const newest = { id: at, svg, aspect }
       const layers = isNewDrawing ? [...lastFrame.layers, newest].slice(-TIMING.layers) : lastFrame.layers
@@ -465,7 +504,7 @@ async function flush($: Host): Promise<void> {
         rest = restOf(newest)
         restSince = at
       }
-      lastFrame = { rest, layers, pulses: pulseLayers, banner }
+      lastFrame = { rest, layers, pulses: pulseLayers, banner, log }
       noteRedraw(meter, at)
       await update($, frameAtom, () => lastFrame)
       if (isNewDrawing) settle($)
@@ -522,6 +561,21 @@ function settle($: Host, after = TIMING.settleMs): void {
     update($, frameAtom, () => lastFrame).catch(noteError)
   })
 }
+
+// ---- The table under the drawing ----------------------------------------------
+
+// The columns of the call table: what each shows, and its width in cells (the
+// name takes what is left).
+const COLUMNS = { time: 9, lane: 12, agent: 17, took: 8, result: 8 }
+
+const two = (value: number): string => String(value).padStart(2, '0')
+// A call's start as the clock on the wall reads it.
+const clockTime = (at: number): string => {
+  const date = new Date(at)
+  return `${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`
+}
+const took = (ms: number | null): string =>
+  ms === null ? '…' : ms < 1_000 ? `${Math.round(ms)} ms` : `${(ms / 1_000).toFixed(1)} s`
 
 const openPane = ($: Host) =>
   $.ui.open({ id: PANE, title: TITLE, backgroundColor: COLORS.background })
@@ -586,6 +640,7 @@ const USAGE = [
   '/viz                  open or close the Viz (or resume a frozen one)',
   `/viz demo [${DEMOS}]  play made-up Activities (burst when none is named)`,
   '/viz stats [reset]    the self-meter, or start it again',
+  '/viz reset            clear the Viz back to an empty pane',
 ].join('\n')
 
 const ms = (value: number): string => `${value.toFixed(2)} ms`
@@ -635,6 +690,37 @@ async function toggle($: Host): Promise<string> {
   return result.isPlaced ? 'Viz opened.' : `The Viz is waiting for room to open (${result.reason}).`
 }
 
+// Back to an empty pane: every Node, subagent label, table row and Pulse so
+// far is let go, and a running demo stops. Activity is collected again at
+// once; the pane stays open or closed as it was, and the self-meter keeps
+// counting (`/viz stats reset` starts that again).
+async function reset($: Host): Promise<string> {
+  demo?.timer.cancel()
+  demo = null
+  for (const timer of [settleTimer, pulseTimer]) timer?.cancel()
+  settleTimer = null
+  pulseTimer = null
+  model = createModel()
+  pulses = createPulses()
+  arrivals = new Map()
+  waitingNew = new Set()
+  drawnNodes = new Set()
+  pivots = new Map()
+  fans = new Map()
+  tweens = new Map()
+  held = null
+  frozen = null
+  restSince = -Infinity
+  lastFrame = { rest: null, layers: [], pulses: [], banner: null, log: [] }
+  drawn = { chars: 0, nodes: 0, merged: 0, hubs: 0, playing: 0 }
+  await update($, modelAtom, () => model)
+  await update($, pulsesAtom, () => pulses)
+  await update($, frameAtom, () => lastFrame)
+  if (isOpen) schedule($)
+
+  return 'The Viz is reset: an empty pane, and Activity is collected again from now.'
+}
+
 async function command($: Host, args: string): Promise<string> {
   const [word = '', arg = ''] = args.trim().split(/\s+/)
   if (word === '') return toggle($)
@@ -648,6 +734,8 @@ async function command($: Host, args: string): Promise<string> {
 
     return `Playing demo "${scenario}": ${SCENARIOS[scenario]}, ${(length / 1_000).toFixed(1)} s.`
   }
+
+  if (word === 'reset') return reset($)
 
   if (word === 'stats') {
     const at = await sync($)
@@ -674,13 +762,15 @@ export const register: Register = on => {
       await $.command.register({
         name: 'viz',
         description: 'Open or close the Viz, play a demo, or show its self-meter',
-        argumentHint: '[demo [burst|rate|flood|nodes] | stats [reset]]',
+        argumentHint: '[demo [burst|rate|flood|nodes] | stats [reset] | reset]',
       })
     } catch (error) {
       noteError(error)
     }
     try {
       meter = createMeter(await sync($))
+      // A session starts with no Agent call outstanding: none left over can leak.
+      spawnedBy.clear()
       // A reload starts from what was saved.
       model = await read($, modelAtom)
       pulses = await read($, pulsesAtom)
@@ -709,6 +799,13 @@ export const register: Register = on => {
     const ran = await next(e)
     try {
       if (id !== null) ingest($, { kind: 'end', id, result: resultOf(ran) }, now())
+      // A call that spawned subagents has returned: they are done (unless a
+      // call of their own is still running, which keeps a label lit).
+      const spawned = spawnedBy.get(e.tool_use_id)
+      if (spawned !== undefined) {
+        spawnedBy.delete(e.tool_use_id)
+        for (const agent of spawned) ingest($, { kind: 'endHub', hub: agent }, now())
+      }
     } catch (error) {
       noteError(error)
     }
@@ -717,6 +814,25 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
   // Should the hook itself fail, `next(e)` runs the call, or replays what it
   // already settled to: the session never sees the Viz's failure.
+
+  // A subagent starts: its label (named by its type) appears under the Agents
+  // badge. Passive, as above: the spawn goes on and comes back as it was.
+  on('agent.spawn', async ($, e, next) => {
+    const ran = await next(e)
+    try {
+      if (ran.deny === undefined && ran.agentId !== undefined) {
+        ingest($, { kind: 'spawn', hub: ran.agentId, parent: e.parentAgentId ?? MAIN, type: e.subagentType }, now())
+        // When the Agent call that spawned it returns, it is done (see
+        // `tool.call`). A background one's call returns at once; its next
+        // call of its own lights its label again.
+        if (e.tool_use_id !== '') spawnedBy.set(e.tool_use_id, (spawnedBy.get(e.tool_use_id) ?? new Set()).add(ran.agentId))
+      }
+    } catch (error) {
+      noteError(error)
+    }
+
+    return ran
+  }).catch(($, e, next) => next(e))
 
   // The person's close mark closes the pane; the Viz stops drawing until /viz.
   on('ui.close', ($, e, next) => {
@@ -756,15 +872,15 @@ export const register: Register = on => {
         ) : (
           // Each drawing is keyed by when it was made, so one the surface
           // already shows keeps its frame from one draw to the next.
+          // The rest drawing is in the flow: it holds the room (always the
+          // newest drawing's size) and takes the pointer, for hover names and
+          // tooltips. The newer layers are laid over it, then the Pulse layers
+          // over those, all in this one group (the desktop places a Box with
+          // an absolute child as `position: relative`). Nothing else spans the
+          // drawing: the desktop sets no `pointer-events: none`, so an empty
+          // Box laid over it would take every hover.
           <Box>
-            {/* The drawings, in a group of their own: a new one is added inside
-                it, so it can never land on top of the Pulse layers. The rest
-                drawing is in the flow: it holds the room (always the newest
-                drawing's size) and takes the pointer, for hover names and
-                tooltips. The newer layers are laid over it. No drawing ever
-                moves into or out of the flow: the desktop reloads one that does. */}
-            <Box>
-            <Box key={`rest-${frame.rest.id}`} position="relative">
+            <Box key={`rest-${frame.rest.id}`}>
               <Svg
                 source={frame.rest.svg}
                 width={width}
@@ -789,25 +905,56 @@ export const register: Register = on => {
                 />
               </Box>
             ))}
+            {/* Each batch of Pulses in a transparent layer of its own, after
+                the drawings so it is painted over them, drawn once and never
+                redrawn. */}
+            {frame.pulses.map(layer => (
+              <Box key={`pulse-${layer.id}`} position="absolute" top={0} left={0}>
+                <Svg
+                  source={layer.svg}
+                  width={width}
+                  height={Math.max(60, Math.round(width * layer.aspect))}
+                  alt="Pulses"
+                  isInteractive
+                />
+              </Box>
+            ))}
+          </Box>
+        )}
+        {/* The latest calls, newest first: what each was, which agent made
+            it, how long it took and how it went. A subagent is told here, by
+            name, while its calls ride the Hub's own Lanes above. */}
+        {frame.log.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Box flexDirection="row">
+              <Box width={COLUMNS.time}><Text dimColor bold>Time</Text></Box>
+              <Box width={COLUMNS.lane}><Text dimColor bold>Lane</Text></Box>
+              <Box flexGrow={1} flexShrink={1}><Text dimColor bold>Call</Text></Box>
+              <Box width={COLUMNS.agent}><Text dimColor bold>Agent</Text></Box>
+              <Box width={COLUMNS.took}><Text dimColor bold>Took</Text></Box>
+              <Box width={COLUMNS.result}><Text dimColor bold>Result</Text></Box>
             </Box>
-            {/* Over the drawings, always after them, each batch of Pulses in a
-                transparent layer of its own, keyed so the surface never reloads
-                it while it plays. It spans the drawings (all four offsets): with
-                only its layers, themselves out of the flow, it would have no size
-                and clip them all away. */}
-            <Box key="pulses" position="absolute" top={0} left={0} right={0} bottom={0}>
-              {frame.pulses.map(layer => (
-                <Box key={`pulse-${layer.id}`} position="absolute" top={0} left={0}>
-                  <Svg
-                    source={layer.svg}
-                    width={width}
-                    height={Math.max(60, Math.round(width * layer.aspect))}
-                    alt="Pulses"
-                    isInteractive
-                  />
+            {frame.log.map(row => (
+              <Box key={`call-${row.id}`} flexDirection="row">
+                <Box width={COLUMNS.time}><Text dimColor>{clockTime(row.at)}</Text></Box>
+                <Box width={COLUMNS.lane}><Text>{row.lane}</Text></Box>
+                <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end">{row.label}</Text></Box>
+                <Box width={COLUMNS.agent}><Text wrap="truncate-end" dimColor={row.agent === null}>{row.agent ?? 'main'}</Text></Box>
+                <Box width={COLUMNS.took}>
+                  <Text color={row.durationMs === null ? undefined : tookColor(row.durationMs)} dimColor={row.durationMs === null}>
+                    {took(row.durationMs)}
+                  </Text>
                 </Box>
-              ))}
-            </Box>
+                <Box width={COLUMNS.result}>
+                  <Text
+                    color={row.result === 'error' ? ERROR_COLOR : row.result === 'ok' ? OK_COLOR : undefined}
+                    dimColor={row.result === null}
+                  >
+                    {row.result ?? 'running'}
+                  </Text>
+                </Box>
+              </Box>
+            ))}
           </Box>
         )}
       </Box>

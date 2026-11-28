@@ -1,6 +1,7 @@
 import { GEOMETRY } from './layout'
 import type { Bounds, Layout, PlacedHub, PlacedLane, PlacedNode, Point } from './layout'
 import { LANES } from './model'
+import type { AgentView } from './model'
 import type { PlayingPulse } from './pulses'
 import { EASE } from './tween'
 import type { Anim, Motion } from './tween'
@@ -44,11 +45,47 @@ export const PALETTE = {
     Permissions: '#e2e8f0',
   } as Record<Lane, string>,
   glow: '#fcd34d',
-  pulse: '#fff1d6',
-  failedPulse: '#ef4444',
+  // A Pulse on its way out to a Node, one coming back from it fine, and one
+  // coming back from an error or a block.
+  pulse: '#a5f3fc',
+  pulseOk: '#86efac',
+  failedPulse: '#f87171',
   shadow: '#000000',
-  // Node names.
+  // Node names, and a name (and its sphere's ring) under the pointer.
   text: '#e7d8c6',
+  hover: '#ffffff',
+}
+
+// The same, for the app's light mode: warm paper and darker ink. The drawing
+// carries both and follows the app (see `themeStyle`). The background is the
+// pane's own light colour (measured from a screenshot, the Fall theme), so the
+// drawing sits in the pane without a visible card.
+export const LIGHT_PALETTE: typeof PALETTE = {
+  background: '#f6ead3',
+  strand: '#a07f5e',
+  floor: '#e2cba8',
+  thread: '#5b4231',
+  hub: '#f3e6cf',
+  hubLight: '#ffffff',
+  hubDark: '#b08d62',
+  lanes: {
+    Model: '#d97706',
+    Files: '#2563eb',
+    Shell: '#16a34a',
+    Web: '#9333ea',
+    Hooks: '#ea580c',
+    MCP: '#0d9488',
+    Agents: '#db2777',
+    Skills: '#65a30d',
+    Permissions: '#64748b',
+  },
+  glow: '#f59e0b',
+  pulse: '#0284c7',
+  pulseOk: '#16a34a',
+  failedPulse: '#dc2626',
+  shadow: '#7a5230',
+  text: '#3d2a1e',
+  hover: '#1c120c',
 }
 
 // How the flat layout is seen: a floor tilted toward the viewer, nearer
@@ -334,6 +371,80 @@ export function chooseNames(hub: PlacedHub): Set<string> {
   return chosen
 }
 
+// ---- Subagents ----------------------------------------------------------------
+
+// Each subagent is a label in a row under the Agents badge, tied to it by a
+// strand: glowing while it works, fading once it is done or dormant. Its calls
+// are drawn on the Hub's own Lanes like any other.
+const AGENT_ROW_LABELS = 30
+const agentLabelWidth = (text: string, size: number): number => Array.from(text).length * size * 0.6 + size * 1.8
+
+// Where the row sits under the Agents badge, and its room (held whether or not
+// any subagent is shown). Null for a Hub with no Agents Lane.
+export function agentRow(hub: PlacedHub): { x: number; y: number; width: number; height: number; size: number; badge: Box } | null {
+  const lane = hub.lanes.find(one => one.lane === 'Agents')
+  if (lane === undefined || hub.parent !== null) return null
+  const badge = badgeOf(hub, lane, ringRadius(hub))
+  const size = badge.size * 0.95
+  const height = size * 1.9
+  return { x: badge.at.x, y: badge.box.y2 + size * 2.4 + height / 2, width: size * AGENT_ROW_LABELS, height, size, badge: badge.box }
+}
+
+// The labels as placed, left to right, centred under the badge; those past the
+// row's room are counted on a last "+N" label instead.
+export function placeAgents(hub: PlacedHub, agents: readonly AgentView[]): { agent: AgentView | null; text: string; x: number; width: number }[] {
+  const row = agentRow(hub)
+  if (row === null || agents.length === 0) return []
+  const gap = row.size * 0.8
+  const items: { agent: AgentView | null; text: string; width: number }[] = []
+  let used = 0
+  for (const [i, agent] of agents.entries()) {
+    const width = agentLabelWidth(agent.label, row.size)
+    const left = agents.length - i - 1
+    const more = left > 0 ? agentLabelWidth(`+${left}`, row.size) + gap : 0
+    if (used + width + more > row.width && i > 0) {
+      const rest = agents.length - i
+      items.push({ agent: null, text: `+${rest}`, width: agentLabelWidth(`+${rest}`, row.size) })
+      break
+    }
+    items.push({ agent, text: agent.label, width })
+    used += width + gap
+  }
+  const total = items.reduce((sum, item) => sum + item.width, 0) + gap * (items.length - 1)
+  let x = row.x - total / 2
+  return items.map(item => {
+    const placed = { ...item, x: x + item.width / 2 }
+    x += item.width + gap
+    return placed
+  })
+}
+
+function drawAgents(hub: PlacedHub, agents: readonly AgentView[]): string {
+  const row = agentRow(hub)
+  if (row === null) return ''
+  const top = row.y - row.height / 2
+  const from = [n((row.badge.x1 + row.badge.x2) / 2), n(row.badge.y2)]
+  const strokeWidth = n(hub.r * 0.04)
+  return placeAgents(hub, agents)
+    .map(({ agent, text, x, width }) => {
+      const isActive = agent?.isActive === true
+      const opacity = agent === null ? 1 : agent.opacity
+      const state = agent === null ? 'more subagents' : isActive ? 'working' : 'done or dormant'
+      return (
+        `<g class="a c${LANES.indexOf('Agents')}" opacity="${n(opacity)}" text-anchor="middle">` +
+        `<title>${esc(text)}: ${state}</title>` +
+        `<line x1="${from[0]}" y1="${from[1]}" x2="${n(x)}" y2="${n(top)}" stroke="currentColor" stroke-width="${strokeWidth}" stroke-opacity=".6"/>` +
+        (isActive
+          ? `<ellipse class="gl" cx="${n(x)}" cy="${n(row.y)}" rx="${n(width * 0.8)}" ry="${n(row.height * 1.5)}" fill="url(#sB)"/>`
+          : '') +
+        `<rect x="${n(x - width / 2)}" y="${n(top)}" width="${n(width)}" height="${n(row.height)}" rx="${n(row.height / 2)}" ` +
+        `class="bg" stroke="currentColor" stroke-width="${n(row.size * 0.12)}"${isActive ? '' : ' stroke-opacity=".5"'}/>` +
+        `<text x="${n(x)}" y="${n(row.y + row.size * 0.35)}" font-size="${n(row.size)}" fill="currentColor">${esc(text)}</text></g>`
+      )
+    })
+    .join('')
+}
+
 // ---- Bounds -------------------------------------------------------------------
 
 // The box around everything as drawn: the layout's own bounds are for the
@@ -349,6 +460,11 @@ export function viewBounds(drawn: Layout): Bounds {
   for (const hub of drawn.hubs) {
     const top = place(hub, hub.r * VIEW.hubLift)
     include(top.x, top.y, hub.r * top.scale)
+    // The row for subagents' labels is always held, so the drawing keeps its
+    // size as they come and go (and its Pulse layers, which share these
+    // bounds, still line up).
+    const row = agentRow(hub)
+    if (row !== null) include(row.x, row.y, row.width / 2, row.height / 2)
     const radius = ringRadius(hub)
     for (const point of floorRing(hub, radius)) include(point.x, point.y, 0)
     for (const lane of hub.lanes) {
@@ -376,35 +492,82 @@ function mix(color: string, toward: string, amount: number): string {
   return `#${a.map((value, i) => Math.round(value + ((b[i] ?? 0) - value) * amount).toString(16).padStart(2, '0')).join('')}`
 }
 
+// One palette as CSS custom properties. Each Lane `i` (LANES order) has its
+// colour `--l<i>`, and its sphere's lit and shaded sides `--l<i>a`, `--l<i>z`.
+function themeVars(palette: typeof PALETTE): string {
+  const lanes = LANES.map((lane, i) => {
+    const color = palette.lanes[lane]
+    return `--l${i}:${color};--l${i}a:${mix(color, '#ffffff', 0.6)};--l${i}z:${mix(color, '#000000', 0.6)}`
+  })
+  return [
+    `--bg:${palette.background}`,
+    `--strand:${palette.strand}`,
+    `--floor:${palette.floor}`,
+    `--thread:${palette.thread}`,
+    `--hub:${palette.hub}`,
+    `--hubL:${palette.hubLight}`,
+    `--hubD:${palette.hubDark}`,
+    `--glow:${palette.glow}`,
+    `--pulse:${palette.pulse}`,
+    `--pulseOk:${palette.pulseOk}`,
+    `--pulseNo:${palette.failedPulse}`,
+    `--shadow:${palette.shadow}`,
+    `--text:${palette.text}`,
+    `--hover:${palette.hover}`,
+    ...lanes,
+  ].join(';')
+}
+
+// Both palettes as CSS, the light one for the app's light mode. The desktop
+// draws an interactive Svg in a frame that declares `color-scheme: light
+// dark`, so the drawing follows the app's mode with no word from the mod
+// (which cannot read it). Colours are set through classes, never a second
+// `style` attribute: an element's `style` is taken by its slide (`slide`,
+// `fade`).
+export function themeStyle(dark: typeof PALETTE = PALETTE, light: typeof PALETTE = LIGHT_PALETTE): string {
+  const classes =
+    '.bg{fill:var(--bg)}.st{stroke:var(--strand)}.th{stroke:var(--thread)}.sh{fill:var(--shadow)}' +
+    LANES.map((_, i) => `.c${i}{color:var(--l${i})}`).join('')
+  return `svg{${themeVars(dark)}}@media (prefers-color-scheme:light){svg{${themeVars(light)}}}${classes}`
+}
+
+// A gradient stop whose colour may be a custom property (`var(--x)`), which
+// the `stop-color` attribute cannot take.
+const stop = (offset: string, color: string, opacity?: string): string =>
+  `<stop offset="${offset}" style="stop-color:${color}"${opacity === undefined ? '' : ` stop-opacity="${opacity}"`}/>`
+
+// A Pulse layer's one themed colour, its Pulses', in both modes.
+const pulseTheme = (dark: typeof PALETTE, light: typeof PALETTE = LIGHT_PALETTE): string =>
+  `svg{--pulse:${dark.pulse};--pulseOk:${dark.pulseOk};--pulseNo:${dark.failedPulse}}` +
+  `@media (prefers-color-scheme:light){svg{--pulse:${light.pulse};--pulseOk:${light.pulseOk};--pulseNo:${light.failedPulse}}}`
+
+// A Pulse's halo: white at the heart, its colour, then nothing.
+const halo = (id: string, color: string): string =>
+  `<radialGradient id="${id}"><stop offset="0" stop-color="#fff"/>` +
+  `${stop('.35', color)}${stop('1', color, '0')}</radialGradient>`
+
 // The shading shared by every sphere and glow, defined once.
 function defs(palette: typeof PALETTE, hasFailed: boolean, fadeInMs = 0): string {
   const sphere = (id: string, light: string, mid: string, dark: string) =>
     `<radialGradient id="${id}" cx=".35" cy=".3" r=".75">` +
-    `<stop offset="0" stop-color="${light}"/><stop offset=".45" stop-color="${mid}"/>` +
-    `<stop offset="1" stop-color="${dark}"/></radialGradient>`
-  const halo = (id: string, color: string) =>
-    `<radialGradient id="${id}"><stop offset="0" stop-color="#fff"/>` +
-    `<stop offset=".35" stop-color="${color}"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></radialGradient>`
+    `${stop('0', light)}${stop('.45', mid)}${stop('1', dark)}</radialGradient>`
 
   return (
     '<defs>' +
-    sphere('sH', palette.hubLight, palette.hub, palette.hubDark) +
+    sphere('sH', 'var(--hubL)', 'var(--hub)', 'var(--hubD)') +
     // One sphere per Lane, `s0` to `s8` in LANES order.
-    LANES.map((lane, i) => {
-      const color = palette.lanes[lane]
-      return sphere(`s${i}`, mix(color, '#ffffff', 0.6), color, mix(color, '#000000', 0.6))
-    }).join('') +
-    `<radialGradient id="sG"><stop offset="0" stop-color="${palette.glow}" stop-opacity=".8"/>` +
-    `<stop offset="1" stop-color="${palette.glow}" stop-opacity="0"/></radialGradient>` +
+    LANES.map((_, i) => sphere(`s${i}`, `var(--l${i}a)`, `var(--l${i})`, `var(--l${i}z)`)).join('') +
+    `<radialGradient id="sG">${stop('0', 'var(--glow)', '.8')}${stop('1', 'var(--glow)', '0')}</radialGradient>` +
     // The floor disc: lit in the middle, fading to nothing at the rim.
-    `<radialGradient id="sD"><stop offset="0" stop-color="${palette.floor}" stop-opacity=".7"/>` +
-    `<stop offset="1" stop-color="${palette.floor}" stop-opacity=".08"/></radialGradient>` +
+    `<radialGradient id="sD">${stop('0', 'var(--floor)', '.7')}${stop('1', 'var(--floor)', '.08')}</radialGradient>` +
     // A badge's halo: its own colour (from `color`) fading out.
     `<radialGradient id="sB"><stop offset="0" stop-color="currentColor" stop-opacity=".35"/>` +
     `<stop offset="1" stop-color="currentColor" stop-opacity="0"/></radialGradient>` +
-    halo('sP', palette.pulse) +
+    halo('sP', 'var(--pulse)') +
+    halo('sK', 'var(--pulseOk)') +
     // Only when a failure is drawn, so its colour appears for failures alone.
-    (hasFailed ? halo('sF', palette.failedPulse) : '') +
+    // It is red in both modes.
+    (hasFailed ? halo('sF', 'var(--pulseNo)') : '') +
     '</defs>' +
     // A Node's name is shown when it was chosen, or under the pointer; the
     // rest stay out of the way. Every name has a halo of the floor's colour,
@@ -412,11 +575,11 @@ function defs(palette: typeof PALETTE, hasFailed: boolean, fadeInMs = 0): string
     // the name is bold and the sphere outlined: a drawing cannot bring the
     // Node to the front, so it stands out where it is. A Lane badge's name is
     // small capitals.
-    `<style>text{font-family:ui-sans-serif,system-ui,sans-serif}` +
-    `.n text{fill:${palette.text};opacity:0;transition:opacity .2s;paint-order:stroke;` +
-    `stroke:${palette.background};stroke-width:3px;stroke-linejoin:round}` +
-    `.n:hover text,.h text{opacity:1}.n:hover text{font-weight:700;fill:#fff}` +
-    `.n:hover circle{stroke:#fff;stroke-width:1.2px}` +
+    `<style>${themeStyle(palette)}text{font-family:ui-sans-serif,system-ui,sans-serif}` +
+    `.n text{fill:var(--text);opacity:0;transition:opacity .2s;paint-order:stroke;` +
+    `stroke:var(--bg);stroke-width:3px;stroke-linejoin:round}` +
+    `.n:hover text,.h text{opacity:1}.n:hover text{font-weight:700;fill:var(--hover)}` +
+    `.n:hover circle{stroke:var(--hover);stroke-width:1.2px}` +
     `.b text{text-transform:uppercase;letter-spacing:.12em;font-weight:600}` +
     // `p` shows a Pulse while it travels; `f` is a Node's flash as a Pulse
     // reaches it, bright and ringed in white, then fading back.
@@ -428,6 +591,8 @@ function defs(palette: typeof PALETTE, hasFailed: boolean, fadeInMs = 0): string
     `@keyframes o{from{opacity:0}}` +
     // `r` shows a Node (or its glow) as its Pulse reaches it.
     `@keyframes r{to{opacity:1}}` +
+    // `g` is a working subagent's glow, breathing while it works.
+    `.gl{animation:g 1.6s ease-in-out infinite}@keyframes g{50%{opacity:.35}}` +
     (fadeInMs > 0 ? `@keyframes in{from{opacity:0}}svg{animation:in ${whole(fadeInMs)}ms}` : '') +
     '</style>'
   )
@@ -437,17 +602,18 @@ function defs(palette: typeof PALETTE, hasFailed: boolean, fadeInMs = 0): string
 // its spoke meets the ring, and its name in a pill outlined in its colour.
 function drawBadge(hub: PlacedHub, lane: PlacedLane, radius: number, palette: typeof PALETTE, animate: Animate): string {
   const { at, size, box } = badgeOf(hub, lane, radius)
-  const color = palette.lanes[lane.lane]
   const width = box.x2 - box.x1
   const height = box.y2 - box.y1
   const to = [n(at.x), n(at.y)]
 
+  // Its colour is the Lane's class (`c<i>`, see `themeStyle`), so it follows
+  // the app's light or dark mode; the parts take it as `currentColor`.
   return (
-    `<g class="b" color="${color}"${slide(animate(`b${K}${hub.id}${K}${lane.lane}`, to), to)}>` +
+    `<g class="b c${LANES.indexOf(lane.lane)}"${slide(animate(`b${K}${hub.id}${K}${lane.lane}`, to), to)}>` +
     `<ellipse cx="${n(at.x)}" cy="${n(at.y)}" rx="${n(width * 0.85)}" ry="${n(height * 1.4)}" fill="url(#sB)"/>` +
     `<rect x="${n(box.x1)}" y="${n(box.y1)}" width="${n(width)}" height="${n(height)}" rx="${n(height / 2)}" ` +
-    `fill="${palette.background}" stroke="${color}" stroke-width="${n(size * 0.12)}"/>` +
-    `<text x="${n(at.x)}" y="${n(at.y + size * 0.35)}" font-size="${n(size)}" fill="${color}">${esc(lane.lane)}</text></g>`
+    `class="bg" stroke="currentColor" stroke-width="${n(size * 0.12)}"/>` +
+    `<text x="${n(at.x)}" y="${n(at.y + size * 0.35)}" font-size="${n(size)}" fill="currentColor">${esc(lane.lane)}</text></g>`
   )
 }
 
@@ -464,10 +630,18 @@ export function footOf(hub: PlacedHub, lane: PlacedLane, node: PlacedNode): Poin
   return { x: hub.x + way.x * away, y: hub.y + way.y * away }
 }
 
-// The fine thread of one Lane, as one path: each Node tied straight down to
-// its foot on the spoke, and each row of Nodes linked to its neighbours. In a
-// crowd only the middle Node of each row is tied down.
-function threadOf(hub: PlacedHub, lane: PlacedLane, isCrowded: boolean): string {
+// The fine thread of one Lane: each Node tied straight down to its foot on the
+// spoke, and each row of Nodes linked to its neighbours. In a crowd only the
+// middle Node of each row is tied down. `now` is the path shown at once; a
+// piece touching a Node that waits for its Pulse (`waitOf` gives when it is
+// shown, or null) waits with it, in `later`, keyed by that time: a link
+// between two Nodes waits for the later of them.
+function threadOf(
+  hub: PlacedHub,
+  lane: PlacedLane,
+  isCrowded: boolean,
+  waitOf: (node: PlacedNode) => number | null = () => null,
+): { now: string; later: Map<number, string> } {
   const way = along(lane)
   // Rows are `pitch` apart, scaled with the Hub (a subagent's is smaller). A
   // scattered Node is threaded to whichever Nodes it lands nearest in distance.
@@ -479,19 +653,29 @@ function threadOf(hub: PlacedHub, lane: PlacedLane, isCrowded: boolean): string 
     rows.set(row, [...(rows.get(row) ?? []), { node, side }])
   }
   const point = (p: Placed) => `${whole(p.x)} ${whole(p.y)}`
-  let d = ''
+  let now = ''
+  const later = new Map<number, string>()
+  // One straight piece, shown once every Node it touches is.
+  const piece = (from: Placed, to: Placed, ...nodes: PlacedNode[]): void => {
+    const d = `M${point(from)}L${point(to)}`
+    const waits = nodes.map(waitOf).filter((at): at is number => at !== null)
+    if (waits.length === 0) {
+      now += d
+      return
+    }
+    const at = Math.max(...waits)
+    later.set(at, (later.get(at) ?? '') + d)
+  }
   for (const members of rows.values()) {
     members.sort((a, b) => a.side - b.side)
     const tops = members.map(({ node }) => place(node, node.r * VIEW.nodeLift))
     // The row, Node to Node.
-    if (tops.length > 1) d += `M${tops.map(point).join('L')}`
+    for (let i = 1; i < members.length; i++) piece(tops[i - 1]!, tops[i]!, members[i - 1]!.node, members[i]!.node)
     const tied = isCrowded ? [members[Math.floor(members.length / 2)]!] : members
-    for (const { node } of tied) {
-      d += `M${point(place(node, node.r * VIEW.nodeLift))}L${point(place(footOf(hub, lane, node)))}`
-    }
+    for (const { node } of tied) piece(place(node, node.r * VIEW.nodeLift), place(footOf(hub, lane, node)), node)
   }
 
-  return d
+  return { now, later }
 }
 
 // A Pulse's route, as drawn: from the Hub out along its Lane's spoke to the
@@ -616,7 +800,7 @@ function drawHub(
   const outer = flat(floorRing(hub, radius))
   const rings = drawPath(
     outer,
-    ` fill="url(#sD)" stroke="${palette.strand}" stroke-width="${n(hub.r * 0.05)}" stroke-opacity=".7"`,
+    ` fill="url(#sD)" class="st" stroke-width="${n(hub.r * 0.05)}" stroke-opacity=".7"`,
     animate(`r${id}`, outer),
     true,
   )
@@ -629,7 +813,7 @@ function drawHub(
   }).flat()
   const webRings = drawPath(
     web,
-    ` fill="none" stroke="${palette.thread}" stroke-width="${n(hub.r * 0.025)}" stroke-opacity=".3"`,
+    ` fill="none" class="th" stroke-width="${n(hub.r * 0.025)}" stroke-opacity=".3"`,
     animate(`w${id}`, web),
     true,
     anchors.length * 2,
@@ -639,19 +823,32 @@ function drawHub(
     .map((lane, i) => {
       const end = place(anchors[i] ?? anchorOf(hub, lane, radius))
       const ends = [n(floor.x), n(floor.y), n(end.x), n(end.y)]
-      return drawLine(ends, ` stroke="${palette.lanes[lane.lane]}"`, animate(`s${id}${K}${lane.lane}`, ends))
+      return drawLine(ends, ` class="c${LANES.indexOf(lane.lane)}" stroke="currentColor"`, animate(`s${id}${K}${lane.lane}`, ends))
     })
     .join('')
-  const thread = hub.lanes.map(lane => threadOf(hub, lane, isCrowded)).join('')
+  // A new Node waiting for its Pulse casts no shadow and hangs by no tether
+  // yet: both show with the sphere, as the Pulse reaches it.
+  const waitingFor = (node: PlacedNode): Reveal | undefined => {
+    const reveal = reveals.get(`${hub.id}${K}${node.key}`)
+    return reveal?.isNew === true ? reveal : undefined
+  }
+  const threads = hub.lanes.map(lane => threadOf(hub, lane, isCrowded, node => waitingFor(node)?.at ?? null))
+  const thread = threads.map(one => one.now).join('')
+  // The pieces that wait for a new Node, grouped by when it shows.
+  const waitingThread = new Map<number, string>()
+  for (const { later } of threads) for (const [at, d] of later) waitingThread.set(at, (waitingThread.get(at) ?? '') + d)
   const casting = isCrowded ? nodes.filter(node => named.has(node.key) || node.isRunning) : nodes
   const shadows = [
-    { at: floor, r: hub.r * 0.9 },
-    ...casting.map(node => ({ at: place(node), r: nodeRadius(node) })),
+    { at: floor, r: hub.r * 0.9, reveal: undefined as Reveal | undefined },
+    ...casting.map(node => ({ at: place(node), r: nodeRadius(node), reveal: waitingFor(node) })),
   ]
-    .map(
-      ({ at, r }) =>
-        `<ellipse cx="${whole(at.x)}" cy="${whole(at.y)}" rx="${n(r * at.scale)}" ry="${n(r * VIEW.squash * 0.6 * at.scale)}"/>`,
-    )
+    .map(({ at, r, reveal }) => {
+      const hidden =
+        reveal === undefined
+          ? ''
+          : ` opacity="0"${revealStyle(reveal.at) === '' ? '' : ` style="${revealStyle(reveal.at)}"`}`
+      return `<ellipse cx="${whole(at.x)}" cy="${whole(at.y)}" rx="${n(r * at.scale)}" ry="${n(r * VIEW.squash * 0.6 * at.scale)}"${hidden}/>`
+    })
     .join('')
   const badges = hub.lanes.map(lane => drawBadge(hub, lane, radius, palette, animate)).join('')
 
@@ -697,10 +894,17 @@ function drawHub(
     rings +
     webRings +
     `<g stroke-width="${n(hub.r * 0.05)}" stroke-opacity=".7">${spokes}</g>` +
-    `<g fill="${palette.shadow}" opacity=".35"${settling}>${shadows}</g>` +
+    `<g class="sh" opacity=".35"${settling}>${shadows}</g>` +
     (thread === ''
       ? ''
-      : `<path d="${thread}" fill="none" stroke="${palette.thread}" stroke-width="${n(hub.r * 0.032)}" stroke-opacity=".65"${settling}/>`) +
+      : `<path d="${thread}" fill="none" class="th" stroke-width="${n(hub.r * 0.032)}" stroke-opacity=".65"${settling}/>`) +
+    // A new Node's tether, hidden until its Pulse reaches it, as it is.
+    [...waitingThread]
+      .map(([at, d]) => {
+        const style = revealStyle(at)
+        return `<path d="${d}" fill="none" class="th" stroke-width="${n(hub.r * 0.032)}" stroke-opacity=".65" opacity="0"${style === '' ? '' : ` style="${style}"`}/>`
+      })
+      .join('') +
     badges +
     spheres +
     '</g>'
@@ -734,7 +938,8 @@ function drawPulse(pulse: PlayingPulse, hubs: Map<string, PlacedHub>): string {
   const timing = `begin="${begin}ms" dur="${dur}ms"`
   return (
     // The fill comes from the group all Pulses are in; a failure has its own.
-    `<circle r="${n(hub.r * 0.25)}"${pulse.failed ? ' fill="url(#sF)"' : ''} opacity="0">` +
+    // Out in the group's colour (`sP`); back green (`sK`), or red (`sF`) for a failure.
+    `<circle r="${n(hub.r * 0.25)}"${pulse.failed ? ' fill="url(#sF)"' : pulse.direction === 'in' ? ' fill="url(#sK)"' : ''} opacity="0">` +
     `<animateMotion path="M${route.join('L')}" ${timing} fill="freeze"/>` +
     `<set attributeName="opacity" to="1" ${timing}/></circle>`
   )
@@ -742,8 +947,19 @@ function drawPulse(pulse: PlayingPulse, hubs: Map<string, PlacedHub>): string {
 
 // The view onto a drawing, shared by the drawing and its Pulse layers so they
 // line up exactly. `fill` as for `buildSvg`.
-function frameBox(drawn: Layout, fillOption?: number) {
-  const { minX, minY, maxX, maxY } = viewBounds(drawn)
+// Two boxes as one, around both.
+export const unionBounds = (a: Bounds, b: Bounds): Bounds => ({
+  minX: Math.min(a.minX, b.minX),
+  minY: Math.min(a.minY, b.minY),
+  maxX: Math.max(a.maxX, b.maxX),
+  maxY: Math.max(a.maxY, b.maxY),
+})
+
+// `hold`: a box the view keeps around the drawing even where the drawing is
+// smaller, so a view that grew does not shrink back frame by frame (the
+// plate would zoom in and out as things arrive).
+function frameBox(drawn: Layout, fillOption?: number, hold?: Bounds) {
+  const { minX, minY, maxX, maxY } = hold === undefined ? viewBounds(drawn) : unionBounds(viewBounds(drawn), hold)
   const drawnWidth = maxX - minX + 2 * MARGIN
   const fill = fillOption === undefined ? 1 : Math.min(1, Math.max(0.05, fillOption))
   const width = drawnWidth / fill
@@ -767,13 +983,10 @@ export function buildPulseSvg(
   drawn: Layout,
   pulses: PlayingPulse[],
   palette: typeof PALETTE = PALETTE,
-  options: { fill?: number } = {},
+  options: { fill?: number; hold?: Bounds } = {},
 ): Svg & { until?: number } {
   const hubs = new Map(drawn.hubs.map(hub => [hub.id, hub]))
-  const { width, height, box, size } = frameBox(drawn, options.fill)
-  const halo = (id: string, color: string) =>
-    `<radialGradient id="${id}"><stop offset="0" stop-color="#fff"/>` +
-    `<stop offset=".35" stop-color="${color}"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></radialGradient>`
+  const { width, height, box, size } = frameBox(drawn, options.fill, options.hold)
   // A Node lights as a Pulse reaches it: a bright halo over it, fading.
   const flashes = [...lightTimes(pulses, hubs)]
     .map(([key, at]) => {
@@ -791,8 +1004,8 @@ export function buildPulseSvg(
   const until = Math.max(0, ...pulses.map(pulse => pulse.begin + pulse.dur)) + FLASH_MS
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${box}"${size}>` +
-    `<defs>${halo('sP', palette.pulse)}${pulses.some(pulse => pulse.failed) ? halo('sF', palette.failedPulse) : ''}</defs>` +
-    `<style>@keyframes p{0%,100%{opacity:1}}@keyframes f{0%,100%{opacity:0}15%{opacity:.9}}</style>` +
+    `<defs>${halo('sP', 'var(--pulse)')}${halo('sK', 'var(--pulseOk)')}${pulses.some(pulse => pulse.failed) ? halo('sF', 'var(--pulseNo)') : ''}</defs>` +
+    `<style>${pulseTheme(palette)}@keyframes p{0%,100%{opacity:1}}@keyframes f{0%,100%{opacity:0}15%{opacity:.9}}</style>` +
     `<g fill="url(#sP)">${flashes}${pulses.map(pulse => drawPulse(pulse, hubs)).join('')}</g>` +
     '</svg>'
 
@@ -814,12 +1027,22 @@ export function buildSvg(
   // whole frame in over whatever is under it.
   // `reveals`: Nodes (or their glow) that wait for their Pulse, keyed by Hub
   // id and Node key joined by U+0000.
-  options: { fill?: number; motion?: Motion; fadeInMs?: number; reveals?: ReadonlyMap<string, Reveal> } = {},
+  // `agents`: the subagents' labels, drawn under the Agents badge.
+  options: {
+    fill?: number
+    motion?: Motion
+    fadeInMs?: number
+    reveals?: ReadonlyMap<string, Reveal>
+    agents?: readonly AgentView[]
+    // A box the view keeps around the drawing (see `frameBox`); the drawing's
+    // Pulse layers must be given the same one to line up.
+    hold?: Bounds
+  } = {},
 ): Svg {
   const animate = options.motion?.animate ?? inPlace
   const hubs = new Map(drawn.hubs.map(hub => [hub.id, hub]))
   const lit = lightTimes(frame, hubs)
-  const { left, minY, width, height, boxAt, box, size } = frameBox(drawn, options.fill)
+  const { left, minY, width, height, boxAt, box, size } = frameBox(drawn, options.fill, options.hold)
   // As the drawing grows or shrinks, the view zooms to it rather than jumps.
   const zoom = animate('view', boxAt)
   const svg =
@@ -839,8 +1062,8 @@ export function buildSvg(
     defs(palette, frame.some(pulse => pulse.failed), options.fadeInMs) +
     // Far past the view, so it is still covered while the view zooms.
     (zoom === null
-      ? `<rect x="${n(left)}" y="${n(minY - MARGIN)}" width="${n(width)}" height="${n(height)}" fill="${palette.background}"/>`
-      : `<rect x="-1e5" y="-1e5" width="2e5" height="2e5" fill="${palette.background}"/>`) +
+      ? `<rect x="${n(left)}" y="${n(minY - MARGIN)}" width="${n(width)}" height="${n(height)}" class="bg"/>`
+      : `<rect x="-1e5" y="-1e5" width="2e5" height="2e5" class="bg"/>`) +
     // A subagent's Hub is tied to its parent's by a Strand on the floor,
     // which fades with it.
     drawn.hubs
@@ -852,12 +1075,13 @@ export function buildSvg(
         const ends = [n(from.x), n(from.y), n(to.x), n(to.y)]
         return drawLine(
           ends,
-          ` stroke="${palette.strand}" stroke-width="${n(hub.r * 0.06)}" opacity="${n(hub.opacity)}"`,
+          ` class="st" stroke-width="${n(hub.r * 0.06)}" opacity="${n(hub.opacity)}"`,
           animate(`t${K}${hub.id}`, ends),
         )
       })
       .join('') +
     drawn.hubs.map(hub => drawHub(hub, palette, lit, animate, options.reveals)).join('') +
+    drawn.hubs.map(hub => drawAgents(hub, options.agents ?? [])).join('') +
     `<g fill="url(#sP)">${frame.map(pulse => drawPulse(pulse, hubs)).join('')}</g>` +
     '</svg>'
 

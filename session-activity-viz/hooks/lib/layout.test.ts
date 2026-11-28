@@ -34,7 +34,7 @@ const hubView = (
   })),
 })
 
-const snap = (...hubs: HubView[]): Snapshot => ({ hubs })
+const snap = (...hubs: HubView[]): Snapshot => ({ hubs, agents: [], log: [] })
 
 const distance = (from: Point, to: Point) => Math.hypot(to.x - from.x, to.y - from.y)
 

@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
+import { OK_COLOR } from './lib/table'
 
 // The kit runs tests with a console; the mod's own typings have none.
 declare const console: { log: (...parts: unknown[]) => void }
@@ -119,7 +120,7 @@ test('a thrown recording error never reaches the session', async ($, on) => {
   world(on)
   // A saved model that is not a model: recording from it throws.
   on('state.get', { key: 'model' }, () => ({
-    value: { value: { shape: 'model-1', value: { hubs: 7, inFlight: {}, maxNodes: 300 } }, version: 1 },
+    value: { value: { shape: 'model-3', value: { hubs: 7, inFlight: {}, maxNodes: 300, agents: [], log: [] } }, version: 1 },
   }))
   const answer = { result: { stdout: 'fine', stderr: '', interrupted: false } }
   on('tool.call', () => answer)
@@ -183,6 +184,11 @@ test('new drawings stack over the rest drawing (at most three) and settle to it 
   // The rest drawing, and up to three newer ones over it.
   expect(stacked.length >= 2 && stacked.length <= 4).toBe(true)
   for (const layer of stacked) expect(String(layer.props.source)).toContain('<rect ')
+  // While busy, every Box laid over the rest drawing holds a drawing or a
+  // Pulse layer itself: no empty Box spans the pane to steal the pointer.
+  for (const box of await busy.findAll({ type: 'Box' })) {
+    if (box.props.position === 'absolute') expect(box.children.some(child => (child as { type?: string }).type === 'Svg')).toBe(true)
+  }
   await busy.unmount()
 
   // After the stream ends and the drawing rests, one is left: every Pulse
@@ -195,9 +201,10 @@ test('new drawings stack over the rest drawing (at most three) and settle to it 
   // The rest drawing is in the flow (it holds the room and takes the
   // pointer); every newer one is laid over it. None ever moves into or out
   // of the flow, which made the desktop reload it, and the drawing blink.
+  // Once rested nothing at all is laid over it: the desktop sets no
+  // `pointer-events: none`, so any Box over it would take the hover.
   for (const box of await rested.findAll({ type: 'Box' })) {
-    if (String(box.key ?? '').startsWith('rest-')) expect(box.props.position).toBe('relative')
-    if (String(box.key ?? '').startsWith('frame-')) expect(box.props.position).toBe('absolute')
+    expect(box.props.position).not.toBe('absolute')
   }
   await rested.unmount()
 })
@@ -309,29 +316,38 @@ const advanceTo = async (clock: ReturnType<typeof mock.clock>, ms: number) => {
   while (clock.now() - START < ms) await clock.advance(50)
 }
 
-test('as subagents open below, the rest drawing (which holds the room) grows with them at once', async ($, on) => {
+test("subagents get a label each under the Agents badge, their calls ride the one Hub, and the table names them", async ($, on) => {
   const { clock } = world(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await viz($, 'demo')
 
-  await advanceTo(clock, 4_000)
-  const before = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const mainOnly = Number((drawingsIn(await before.findAll({ type: 'Svg' })))[0]?.props.height)
-  await before.unmount()
-
-  // Both subagents (a1 at 4.6 s, a2 under it at 6.1 s) are in, and the room
-  // is tall enough for them, not cut off at the main Hub's height.
+  // Both subagents (Explore at 4.6 s, general-purpose under it at 6.1 s) are
+  // working: one Hub still, and a glowing label for each.
   await advanceTo(clock, 7_000)
   const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const [rest, ...over] = drawingsIn(await after.findAll({ type: 'Svg' }))
-  expect(String(rest?.props.source).split('url(#sH)').length - 1).toBe(3)
-  expect(Number(rest?.props.height)).toBeGreaterThan(mainOnly * 1.5)
-  for (const layer of over) expect(Number(layer.props.height)).toBe(Number(rest?.props.height))
+  const newest = String((over[over.length - 1] ?? rest)?.props.source)
+  expect(newest.split('url(#sH)').length - 1).toBe(1)
+  for (const name of ['Explore', 'general-purpose']) {
+    expect(newest).toMatch(new RegExp(`<g class="a c\\d" opacity="1"[^>]*><title>${name}: working</title>`))
+  }
+  expect(newest).toContain('class="gl"')
   // No two drawings ever carry the very same text: the desktop seemed to show
   // only one of a matching pair, which froze the drawing in the pane.
   const sources = [rest, ...over].map(one => String(one?.props.source))
   expect(new Set(sources).size).toBe(sources.length)
+  // The table under the drawing names the subagent that made each call.
+  const texts = (await after.findAll({ type: 'Text' })).map(one => one.text)
+  expect(texts).toContain('Explore')
+  expect(texts).toContain('general-purpose')
   await after.unmount()
+
+  // Long after both are done, their labels have faded away.
+  await advanceTo(clock, 30_000)
+  const late = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const settled = drawingsIn(await late.findAll({ type: 'Svg' }))
+  expect(String(settled[settled.length - 1]?.props.source)).not.toContain('<g class="a ')
+  await late.unmount()
 })
 
 test('a new Node is drawn hidden until its outbound Pulse reaches it', async ($, on) => {
@@ -344,7 +360,88 @@ test('a new Node is drawn hidden until its outbound Pulse reaches it', async ($,
   const drawings = drawingsIn(await ui.findAll({ type: 'Svg' }))
   const newest = String(drawings[drawings.length - 1]?.props.source)
   expect(newest).toContain('<g class="n h" opacity="0" style="animation:r 250ms')
+  // Its shadow waits with it: no shadow of a sphere not yet there.
+  expect(newest).toMatch(/<ellipse [^>]* opacity="0" style="animation:r 250ms/)
   const pulseLayers = (await ui.findAll({ type: 'Svg' })).filter(one => one.props.alt === 'Pulses')
   expect(pulseLayers.length > 0).toBe(true)
   await ui.unmount()
+})
+
+test('/viz reset clears the pane back to empty and stops a running demo; Activity is collected again', async ($, on) => {
+  const { clock } = world(on)
+  on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, 'demo')
+  await advanceTo(clock, 6_000)
+
+  expect(await viz($, 'reset')).toContain('reset')
+  // Well past the demo's end: had it gone on, its later Nodes would be here.
+  await advanceTo(clock, 20_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const drawings = drawingsIn(await ui.findAll({ type: 'Svg' }))
+  for (const drawing of drawings) {
+    expect(String(drawing.props.source)).not.toContain('class="n')
+    expect(String(drawing.props.source)).not.toContain('<g class="a ')
+  }
+  const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+  expect(texts).not.toContain('Call')
+  await ui.unmount()
+
+  // A new call after the reset is drawn and listed as usual.
+  await $.tool.call({ tool: 'Bash', command: 'git status' })
+  await advanceTo(clock, 22_000)
+  const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // A Shell call is named by its command, so `git status` is listed as `git`.
+  const rows = (await after.findAll({ type: 'Text' })).map(one => one.text)
+  // The header, then that one call alone: nothing from before the reset.
+  expect(rows).toHaveLength(12)
+  expect(rows.slice(7)).toEqual(['Shell', 'git', 'main', '0 ms', 'ok'])
+  // A quick call's time and its ok are both green.
+  const cells = await after.findAll({ type: 'Text' })
+  expect(cells[10]?.props.color).toBe(OK_COLOR)
+  expect(cells[11]?.props.color).toBe(OK_COLOR)
+  await after.unmount()
+})
+
+test('while things arrive the view only grows, so the plate never zooms in and out frame by frame', async ($, on) => {
+  const { clock } = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, 'demo')
+
+  let last: number[] | null = null
+  for (let t = 200; t <= 12_000; t += 100) {
+    await advanceTo(clock, t)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const drawings = drawingsIn(await ui.findAll({ type: 'Svg' }))
+    const source = String(drawings[drawings.length - 1]?.props.source ?? '')
+    await ui.unmount()
+    const box = /viewBox="([^"]+)"/.exec(source)?.[1]?.split(' ').map(Number)
+    if (box === undefined) continue
+    if (last !== null) {
+      // Left and top never move in, width and height never shrink.
+      expect(box[0]!).toBeLessThanOrEqual(last[0]! + 0.05)
+      expect(box[1]!).toBeLessThanOrEqual(last[1]! + 0.05)
+      expect(box[2]!).toBeGreaterThanOrEqual(last[2]! - 0.05)
+      expect(box[3]!).toBeGreaterThanOrEqual(last[3]! - 0.05)
+    }
+    last = box
+  }
+})
+
+test('nothing is drawn before the first Activity, so the first drawing never zooms out from an empty one', async ($, on) => {
+  const { clock } = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, '')
+  await advanceTo(clock, 2_000)
+  const empty = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(drawingsIn(await empty.findAll({ type: 'Svg' }))).toHaveLength(0)
+  await empty.unmount()
+
+  await viz($, 'demo')
+  await advanceTo(clock, 2_200)
+  const first = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const drawings = drawingsIn(await first.findAll({ type: 'Svg' }))
+  // The first drawing holds the Hub and its ring, and does not zoom at all.
+  expect(String(drawings[0]?.props.source)).not.toContain('attributeName="viewBox"')
+  await first.unmount()
 })

@@ -10,7 +10,7 @@ import type { Lane } from './types'
 export type Step = { at: number } & (
   | { kind: 'start'; activity: Activity }
   | { kind: 'end'; id: string; result: Result }
-  | { kind: 'spawn'; hub: string; parent: string }
+  | { kind: 'spawn'; hub: string; parent: string; type: string }
   | { kind: 'endHub'; hub: string }
 )
 
@@ -60,12 +60,13 @@ function builder(run: string) {
     })
     steps.push({ at: at + ms, kind: 'end', id, result: options.result ?? 'ok' })
   }
-  const spawn = (at: number, hub: string, parent: string): void => {
+  const spawn = (at: number, hub: string, parent: string, type: string): void => {
     steps.push({
       at,
       kind: 'spawn',
       hub: `${run}-${hub}`,
       parent: parent === 'main' ? 'main' : `${run}-${parent}`,
+      type,
     })
   }
   const endHub = (at: number, hub: string): void => {
@@ -101,12 +102,12 @@ function burst(run: string): Step[] {
 
   // A subagent, and one it spawns in turn.
   act(4_500, 6_500, 'Agents', 'Explore')
-  spawn(4_600, 'a1', 'main')
+  spawn(4_600, 'a1', 'main', 'Explore')
   act(5_000, 200, 'Files', '/repo/README.md', { hub: 'a1' })
   act(5_300, 200, 'Shell', 'ls -la', { hub: 'a1' })
   act(5_600, 1_400, 'Model', 'claude-haiku-5-5', { hub: 'a1' })
   act(6_000, 3_500, 'Agents', 'general-purpose', { hub: 'a1' })
-  spawn(6_100, 'a2', 'a1')
+  spawn(6_100, 'a2', 'a1', 'general-purpose')
   act(6_500, 700, 'Web', 'https://example.org/page', { hub: 'a2' })
   act(7_300, 200, 'Files', '/repo/docs/GLOSSARY.md', { hub: 'a2' })
   act(7_600, 600, 'MCP', 'slack', { hub: 'a2' })

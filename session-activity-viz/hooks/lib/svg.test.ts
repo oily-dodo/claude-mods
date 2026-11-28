@@ -7,13 +7,16 @@ import type { HubView, NodeView, Snapshot } from './model'
 import { applyPivot, pivotTarget } from './pivot'
 import type { PlayingPulse } from './pulses'
 import {
+  LIGHT_PALETTE,
   PALETTE,
   SVG_LIMIT,
   VIEW,
+  agentRow,
   anchorOf,
   buildPulseSvg,
   buildSvg,
   chooseNames,
+  placeAgents,
   floorRing,
   footOf,
   nameBox,
@@ -213,11 +216,51 @@ test('names in view: running first, then the most used, at most VIEW.labelled, a
   expect([...chooseNames(spread.hubs[0]!)].sort()).toEqual(['a.ts', 'example.org', 'git'])
 })
 
+test('subagent labels sit in a row held under the Agents badge: showing them never resizes the drawing', () => {
+  const drawn = draw(hubView('main', null, { Files: [nodeView('a.ts')] }))
+  const agents = [
+    { id: 'a1', label: 'Explore', isActive: true, opacity: 1 },
+    { id: 'a2', label: 'general-purpose', isActive: false, opacity: 0.4 },
+  ]
+  const none = buildSvg(drawn, [], PALETTE, { fill: 0.95 })
+  const some = buildSvg(drawn, [], PALETTE, { fill: 0.95, agents })
+  if (!none.ok || !some.ok) throw new Error('refused')
+  expect(some.aspect).toBe(none.aspect)
+  expect(some.svg.match(/viewBox="[^"]*"/)?.[0]).toBe(none.svg.match(/viewBox="[^"]*"/)?.[0])
+
+  // A working one glows; a dormant one is faded and does not.
+  expect(some.svg).toContain('<title>Explore: working</title>')
+  expect(some.svg).toContain('<g class="a c4" opacity="0.4" text-anchor="middle"><title>general-purpose: done or dormant</title>')
+  expect(some.svg.split('class="gl"').length - 1).toBe(1)
+  expect(none.svg).not.toContain('<g class="a ')
+
+  // Each label hangs below the badge, inside the held row, apart from the rest.
+  const hub = drawn.hubs[0]!
+  const row = agentRow(hub)!
+  const placed = placeAgents(hub, agents)
+  expect(row.y).toBeGreaterThan(row.badge.y2)
+  for (const one of placed) expect(Math.abs(one.x - row.x) + one.width / 2).toBeLessThanOrEqual(row.width / 2 + 1e-9)
+  expect(placed[0]!.x + placed[0]!.width / 2).toBeLessThan(placed[1]!.x - placed[1]!.width / 2)
+
+  // More than fit are counted on a last "+N" label instead.
+  const many = Array.from({ length: 12 }, (_, i) => ({ id: `x${i}`, label: `general-purpose-${i}`, isActive: true, opacity: 1 }))
+  const crowded = placeAgents(hub, many)
+  expect(crowded.length).toBeLessThan(many.length)
+  expect(crowded[crowded.length - 1]).toMatchObject({ agent: null, text: `+${many.length - crowded.length + 1}` })
+})
+
 test('each Lane has its own colour, and a Node is drawn larger the more it was used', () => {
   const svg = svgOf(
     draw(hubView('main', null, { Files: [nodeView('once.ts', { count: 1 })], Shell: [nodeView('git', { count: 40 })] })),
   )
   for (const lane of LANES) expect(svg).toContain(PALETTE.lanes[lane])
+  // The light palette rides along, for the app's light mode only; every themed
+  // colour is drawn through a custom property, so the mode picks it.
+  const [darkPart, lightPart = ''] = svg.split('@media (prefers-color-scheme:light)')
+  expect(darkPart).toContain(`--bg:${PALETTE.background};`)
+  expect(lightPart).toContain(`--bg:${LIGHT_PALETTE.background};`)
+  for (const lane of LANES) expect(lightPart).toContain(LIGHT_PALETTE.lanes[lane])
+  expect(svg).not.toMatch(/(fill|stroke|stop-color)="#(?!fff")/)
 
   const hub = draw(hubView('main', null, { Files: [nodeView('x')] })).hubs[0]!
   const base = hub.lanes.find(lane => lane.lane === 'Files')!.nodes[0]!
@@ -233,7 +276,7 @@ test('every Node hangs by a thread from its spoke, and a row of Nodes is threade
   const hub = drawn.hubs[0]!
   const svg = svgOf(drawn)
   // The Nodes' thread (the web rings are a fainter thread of their own).
-  const tethers = /<path d="([^"]*)" fill="none" stroke="#f1e4d3" stroke-width="[\d.]+" stroke-opacity="\.65"/
+  const tethers = /<path d="([^"]*)" fill="none" class="th" stroke-width="[\d.]+" stroke-opacity="\.65"/
   const thread = tethers.exec(svg)?.[1] ?? ''
 
   // Each Node's thread starts at the Node, as drawn floating over the floor.
@@ -275,14 +318,15 @@ test('the Lane badges sit evenly on one outer ring, clear of every Node, each in
     for (const node of lane.nodes) expect(Math.hypot(node.x - hub.x, node.y - hub.y) < radius).toBe(true)
   }
   const svg = svgOf(drawn)
-  for (const lane of LANES) {
-    expect(svg).toContain(`<g class="b" color="${PALETTE.lanes[lane]}">`)
+  for (const [i, lane] of LANES.entries()) {
+    expect(svg).toContain(`<g class="b c${i}">`)
+    expect(svg).toContain(`--l${i}:${PALETTE.lanes[lane]};`)
     expect(svg).toContain(`>${lane}</text></g>`)
   }
 })
 
 test('a crowded Hub casts shadows only under its named and running Nodes', () => {
-  const shadowsIn = (svg: string) => (/<g fill="#000000" opacity="\.35">(.*?)<\/g>/.exec(svg)?.[1] ?? '').split('<ellipse').length - 1
+  const shadowsIn = (svg: string) => (/<g class="sh" opacity="\.35">(.*?)<\/g>/.exec(svg)?.[1] ?? '').split('<ellipse').length - 1
   const few = Array.from({ length: 10 }, (_, i) => nodeView(`a${i}`))
   const crowd = Array.from({ length: VIEW.crowd + 10 }, (_, i) => nodeView(`b${i}`, { count: i + 1 }))
 
@@ -340,10 +384,15 @@ test('a Pulse rides the Strand from the Hub to its Node and back; a negative beg
   expect(svgOf(drawn, [pulse({ direction: 'in', begin: -2_000 })])).not.toContain('animation:f')
   expect(svgOf(drawn)).not.toContain('animation:f')
 
-  // A failure comes back in its own colour; nothing else does.
-  expect(svgOf(drawn, [pulse({ direction: 'in', failed: true })])).toContain(PALETTE.failedPulse)
-  expect(inward).not.toContain(PALETTE.failedPulse)
-  expect(inward).toContain(PALETTE.pulse)
+  // Out blue, back green; a failure comes back red. Each colour follows the
+  // app's mode, so the Pulse names its gradient, not a colour.
+  const failed = svgOf(drawn, [pulse({ direction: 'in', failed: true })])
+  expect(failed).toMatch(/<circle r="[\d.]+" fill="url\(#sF\)"/)
+  expect(inward).toMatch(/<circle r="[\d.]+" fill="url\(#sK\)"/)
+  expect(inward).not.toContain('url(#sF)')
+  const going = svgOf(drawn, [pulse({ direction: 'out' })])
+  expect(going).toMatch(/<circle r="[\d.]+" opacity="0">/)
+  for (const color of [PALETTE.pulse, PALETTE.pulseOk, PALETTE.failedPulse]) expect(inward).toContain(color)
 
   // A Node merged away: ride the spoke out to the Lane's badge instead. An
   // unknown Hub: nothing.
@@ -407,6 +456,13 @@ test('a Node new to the drawing is hidden until its Pulse reaches it, then fades
   const known = at({ at: 300, isNew: false })
   expect(known).toContain('<g class="n h">')
   expect(known).toContain('fill="url(#sG)" opacity="0" style="animation:r 250ms 300ms forwards"')
+
+  // A new Node's tether and shadow wait with it; a known one's are drawn at once.
+  const tetherWaits = /<path d="M[^"]+" fill="none" class="th" stroke-width="[\d.]+" stroke-opacity="\.65" opacity="0" style="animation:r 250ms 300ms forwards"\/>/
+  expect(at({ at: 300, isNew: true })).toMatch(tetherWaits)
+  expect(at({ at: 300, isNew: true })).not.toMatch(/<path d="M[^"]+" fill="none" class="th" stroke-width="[\d.]+" stroke-opacity="\.65"\/>/)
+  expect(at({ at: 300, isNew: true })).toMatch(/<ellipse [^>]* opacity="0" style="animation:r 250ms 300ms forwards"\/>/)
+  expect(known).not.toMatch(tetherWaits)
 })
 
 test('over the limit, the builder refuses and says by how much, rather than hand back a cut-off picture', () => {

@@ -4,11 +4,11 @@ import type { Activity } from './activity'
 import {
   DEFAULTS,
   createModel,
-  endHub,
+  endAgent,
   finish,
   record,
   snapshot,
-  spawnHub,
+  spawnAgent,
   sweep,
 } from './model'
 
@@ -113,47 +113,64 @@ test('a running Node is never merged away, even past the cap', () => {
   expect(files?.merged).toBe(0)
 })
 
-test('a subagent that appears gets its own Hub under main, and Hub order never shuffles', () => {
+test("a subagent's calls are drawn on the main Hub; it gets a label of its own instead of a Hub", () => {
   let model = record(createModel(), read('t1'), 0)
+  model = spawnAgent(model, 'a1', null, 'Explore', 5)
   model = record(model, { ...read('t2', '/p/b.ts'), agentId: 'a1' }, 10)
-  model = record(model, read('t3', '/p/c.ts'), 20)
 
-  const hubs = snapshot(model, 30).hubs
-  expect(hubs.map(hub => [hub.id, hub.parent])).toEqual([
-    ['main', null],
-    ['a1', 'main'],
-  ])
+  const view = snapshot(model, 20)
+  expect(view.hubs.map(hub => hub.id)).toEqual(['main'])
+  const files = view.hubs[0]?.lanes.find(lane => lane.lane === 'Files')
+  expect(files?.nodes.map(node => node.key)).toEqual(['/p/a.ts', '/p/b.ts'])
+  expect(view.agents).toEqual([{ id: 'a1', label: 'Explore', isActive: true, opacity: 1 }])
 })
 
-test('a spawned subagent hangs off the Hub that spawned it, and keeps that parent', () => {
-  let model = record(createModel(), read('t1'), 0)
-  model = spawnHub(model, 'a1', 'main', 5)
-  model = spawnHub(model, 'a2', 'a1', 6)
-  model = record(model, { ...read('t2', '/p/b.ts'), agentId: 'a2' }, 10)
-
-  expect(snapshot(model, 20).hubs.map(hub => [hub.id, hub.parent])).toEqual([
-    ['main', null],
-    ['a1', 'main'],
-    ['a2', 'a1'],
-  ])
+test('a subagent seen first by a call is named once its spawn says what it is', () => {
+  let model = record(createModel(), { ...read('t1'), agentId: 'agent-123456789' }, 0)
+  expect(snapshot(model, 1).agents[0]?.label).toBe('agent-12…')
+  model = spawnAgent(model, 'agent-123456789', null, 'general-purpose', 2)
+  expect(snapshot(model, 3).agents[0]?.label).toBe('general-purpose')
+  // The table names it too, even for the call made before the name was known.
+  expect(snapshot(model, 3).log[0]?.agent).toBe('general-purpose')
 })
 
-test('an ended subagent Hub fades out and is then dropped; an active one stays solid', () => {
-  const spawned = spawnHub(record(createModel(), read('t1'), 0), 'a1', 'main', 5)
-  const opacityAt = (model: Parameters<typeof snapshot>[0], now: number) =>
-    snapshot(model, now).hubs.find(hub => hub.id === 'a1')?.opacity
+test("a subagent's label glows while it works, then fades once it ends or goes dormant", () => {
+  const spawned = spawnAgent(record(createModel(), read('t1'), 0), 'a1', null, 'Explore', 5)
+  const light = (model: Parameters<typeof snapshot>[0], now: number) => snapshot(model, now).agents.find(agent => agent.id === 'a1')
 
-  expect(opacityAt(spawned, 1_000_000)).toBe(1)
+  // Working: a call is running in it, however long that takes.
+  const working = record(spawned, { ...read('t2', '/p/b.ts'), agentId: 'a1' }, 10)
+  expect(light(working, 1_000_000)).toMatchObject({ isActive: true, opacity: 1 })
 
-  const ended = endHub(spawned, 'a1', 100)
-  expect(opacityAt(ended, 100)).toBe(1)
-  const halfway = opacityAt(ended, 100 + DEFAULTS.hubFadeMs / 2) ?? -1
-  expect(halfway).toBeGreaterThan(0)
-  expect(halfway).toBeLessThan(1)
-  expect(opacityAt(ended, 100 + DEFAULTS.hubFadeMs)).toBeUndefined()
-  // The main Hub never fades, and ending an unknown Hub changes nothing.
-  expect(snapshot(ended, 1e9).hubs.map(hub => hub.id)).toEqual(['main'])
-  expect(endHub(spawned, 'nobody', 100)).toEqual(spawned)
+  // Dormant: nothing running and quiet for `agentDormantMs`, then fading.
+  const quiet = finish(working, 't2', 'ok', 20)
+  expect(light(quiet, 20 + DEFAULTS.agentDormantMs - 1)).toMatchObject({ isActive: true, opacity: 1 })
+  const fading = light(quiet, 20 + DEFAULTS.agentDormantMs + DEFAULTS.agentFadeMs / 2)
+  expect(fading?.isActive).toBe(false)
+  expect(fading?.opacity).toBeGreaterThan(0)
+  expect(fading?.opacity).toBeLessThan(1)
+  expect(light(quiet, 20 + DEFAULTS.agentDormantMs + DEFAULTS.agentFadeMs)).toBeUndefined()
+
+  // Ended: it fades from then. Ending an unknown one changes nothing.
+  const ended = endAgent(quiet, 'a1', 30)
+  expect(light(ended, 30)?.isActive).toBe(false)
+  expect(light(ended, 30 + DEFAULTS.agentFadeMs)).toBeUndefined()
+  expect(endAgent(quiet, 'nobody', 30)).toEqual(quiet)
+  // Once faded, a sweep drops it from the model.
+  expect(sweep(ended, 30 + DEFAULTS.agentFadeMs).agents).toEqual([])
+})
+
+test('the table keeps the latest calls, newest first, each with its agent, time and result', () => {
+  let model = createModel()
+  for (let i = 0; i < DEFAULTS.logRows + 3; i++) model = record(model, read(`t${i}`, `/p/${i}.ts`), i * 10)
+  model = spawnAgent(model, 'a1', null, 'Explore', 500)
+  model = record(model, { ...read('sub', '/p/s.ts'), agentId: 'a1' }, 510)
+  model = finish(model, 'sub', 'error', 560)
+
+  const log = snapshot(model, 600).log
+  expect(log).toHaveLength(DEFAULTS.logRows)
+  expect(log[0]).toMatchObject({ id: 'sub', agent: 'Explore', durationMs: 50, result: 'error', lane: 'Files', label: 's.ts' })
+  expect(log[1]).toMatchObject({ id: `t${DEFAULTS.logRows + 2}`, agent: null, durationMs: null, result: null })
 })
 
 test('an activity that never finishes stops glowing once it is stale, without a verdict', () => {
@@ -174,10 +191,10 @@ test('an activity that never finishes stops glowing once it is stale, without a 
 
 test('the model survives a round trip through JSON, so it can live in $.state', () => {
   let model = record(createModel({ maxNodes: 2 }), read('t1', '/p/a.ts'), 0)
-  model = spawnHub(model, 'a1', 'main', 1)
+  model = spawnAgent(model, 'a1', null, 'Explore', 1)
   model = record(model, { ...read('t2', '/p/b.ts'), agentId: 'a1' }, 2)
   model = finish(model, 't1', 'error', 3)
-  model = endHub(model, 'a1', 4)
+  model = endAgent(model, 'a1', 4)
 
   const copy = JSON.parse(JSON.stringify(model))
   expect(copy).toEqual(model)
@@ -188,4 +205,40 @@ test('finishing an activity that is not running changes nothing', () => {
   const model = record(createModel(), read('t1'), 1000)
 
   expect(finish(model, 'never-started', 'ok', 2000)).toEqual(model)
+})
+
+test("a subagent's table rows keep its name after its label has faded and it is dropped", () => {
+  let model = spawnAgent(createModel(), 'agent-123456789', null, 'Explore', 0)
+  model = record(model, { ...read('t1'), agentId: 'agent-123456789' }, 1)
+  model = finish(model, 't1', 'ok', 2)
+  model = sweep(endAgent(model, 'agent-123456789', 3), 3 + DEFAULTS.agentFadeMs)
+  expect(model.agents).toEqual([])
+  expect(snapshot(model, 3 + DEFAULTS.agentFadeMs).log[0]?.agent).toBe('Explore')
+})
+
+test('a late finish for a subagent already dropped brings no label back', () => {
+  let model = record(createModel(), { ...read('t1'), agentId: 'a1' }, 0)
+  model = { ...model, agents: [] }
+  expect(snapshot(finish(model, 't1', 'ok', 10), 10).agents).toEqual([])
+})
+
+test('a call still running in a subagent keeps its label lit after the Agent call returned', () => {
+  let model = spawnAgent(createModel(), 'a1', null, 'Explore', 0)
+  model = record(model, { ...read('t1'), agentId: 'a1' }, 1)
+  // A background subagent: its Agent call returns at once.
+  model = endAgent(model, 'a1', 2)
+  expect(snapshot(model, 2 + DEFAULTS.agentDormantMs * 3).agents[0]).toMatchObject({ isActive: true, opacity: 1 })
+})
+
+test("a call's start seen twice still makes one row", () => {
+  let model = record(createModel(), read('t1'), 0)
+  model = record(model, read('t1'), 1)
+  expect(snapshot(model, 2).log.map(row => row.id)).toEqual(['t1'])
+})
+
+test('a very long subagent name is cut short', () => {
+  const model = spawnAgent(createModel(), 'a1', null, 'x'.repeat(80), 0)
+  const label = snapshot(model, 1).agents[0]?.label ?? ''
+  expect(Array.from(label).length).toBe(24)
+  expect(label.endsWith('…')).toBe(true)
 })

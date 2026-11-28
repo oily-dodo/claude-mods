@@ -35,11 +35,41 @@ export type SavedHub = {
   endedAt: number | null
 }
 
+// A subagent: its type once known, who spawned it, and how busy it is.
+export type SavedAgent = {
+  id: string
+  parent: string | null
+  type: string | null
+  startedAt: number
+  endedAt: number | null
+  lastActive: number
+  running: number
+}
+
+// One call for the table under the drawing; `agent` is the subagent's id.
+export type SavedCall = {
+  id: string
+  at: number
+  lane: Lane
+  label: string
+  agent: string | null
+  // The subagent's name as last known, kept on the row.
+  agentName: string | null
+  durationMs: number | null
+  result: Result | null
+}
+
 export type Model = {
   hubs: SavedHub[]
-  inFlight: Record<string, { hub: string; lane: Lane; key: string; startedAt: number }>
+  inFlight: Record<string, { hub: string; lane: Lane; key: string; startedAt: number; agent: string | null }>
   maxNodes: number
+  agents: SavedAgent[]
+  log: SavedCall[]
 }
+
+// A row of the table as drawn: `agent` is the subagent's name, null for the
+// main session.
+export type CallRow = Omit<SavedCall, 'agentName'>
 
 export type SavedPulse = {
   id: string
@@ -74,7 +104,8 @@ export type PulseLayer = Layer & { until: number }
 // (hover names, tooltips): in the flow, under every layer, and replaced (by a
 // copy of the newest layer, while that layer still covers it) when the
 // drawing changes size and once it rests. `layers` are laid over it.
-export type Frame = { rest: Layer | null; layers: Layer[]; pulses: PulseLayer[]; banner: string | null }
+// `log` is the table under the drawing: the latest calls, newest first.
+export type Frame = { rest: Layer | null; layers: Layer[]; pulses: PulseLayer[]; banner: string | null; log: CallRow[] }
 
 declare module 'claude-code' {
   interface PluginState {

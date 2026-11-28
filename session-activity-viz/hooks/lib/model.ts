@@ -8,13 +8,17 @@ export const LANES: readonly Lane[] = [
   'Files',
   'Shell',
   'Web',
-  // Agents points down, toward the subagents drawn below the Hub.
+  // Agents points down, toward the subagents' labels drawn below it.
   'Agents',
   'MCP',
   'Hooks',
   'Skills',
   'Permissions',
 ]
+
+// Every call is drawn on the one Hub, whichever agent made it; the agent is
+// kept for its label and for the table.
+export const MAIN = 'main'
 
 // Starting values, tuned at the prototype review.
 export const DEFAULTS = {
@@ -26,8 +30,14 @@ export const DEFAULTS = {
   heatTouches: 10,
   // Most Nodes kept at once; past it the longest-idle ones merge into "+N more".
   maxNodes: 300,
-  // How long a finished subagent's Hub takes to fade out before it is dropped.
-  hubFadeMs: 8_000,
+  // How long a finished or dormant subagent's label takes to fade out before
+  // it is dropped.
+  agentFadeMs: 8_000,
+  // A subagent with nothing running and no call for this long is dormant: its
+  // label stops glowing and starts to fade.
+  agentDormantMs: 5_000,
+  // Calls kept for the table under the drawing, newest first.
+  logRows: 10,
   // An Activity still running after this long is presumed lost (a missed
   // finish) and stops glowing, with no verdict recorded.
   staleMs: 600_000,
@@ -53,17 +63,48 @@ type HubData = {
   nodes: Partial<Record<Lane, NodeData[]>>
   // How many Nodes on each Lane were merged away to stay under the cap.
   merged: Partial<Record<Lane, number>>
-  // When a subagent finished; null while it is active. The main Hub never ends.
+  // Kept for the saved shape; the one Hub never ends.
   endedAt: number | null
 }
 
+// A subagent: what it was spawned as, who spawned it, and how busy it is.
+type AgentData = {
+  id: string
+  parent: string | null
+  // Its type (`Explore`, `general-purpose`, ...), or null until it is known.
+  type: string | null
+  startedAt: number
+  // When it finished; null while it may still work.
+  endedAt: number | null
+  // Its last call's start or finish.
+  lastActive: number
+  running: number
+}
+
+// One call, for the table: what, by whom, how long, how it went.
+type LogData = {
+  id: string
+  at: number
+  lane: Lane
+  label: string
+  // The subagent that made it; null for the main session.
+  agent: string | null
+  // Its name as last known, kept on the row: the subagent itself is dropped
+  // once its label fades, while its rows may still be in the table.
+  agentName: string | null
+  durationMs: number | null
+  result: Result | null
+}
+
 // Where a started Activity lives and when it began, until it finishes.
-type InFlight = { hub: string; lane: Lane; key: string; startedAt: number }
+type InFlight = { hub: string; lane: Lane; key: string; startedAt: number; agent: string | null }
 
 export type Model = {
   hubs: HubData[]
   inFlight: Record<string, InFlight>
   maxNodes: number
+  agents: AgentData[]
+  log: LogData[]
 }
 
 export type NodeView = {
@@ -86,57 +127,92 @@ export type HubView = {
   opacity: number
   lanes: LaneView[]
 }
-export type Snapshot = { hubs: HubView[] }
+// A subagent's label: its name, whether it glows, and how faded it is.
+export type AgentView = { id: string; label: string; isActive: boolean; opacity: number }
+// A row of the table. `agent` is the subagent's name, or null for the main
+// session; a call still running has no duration or result yet.
+export type LogView = {
+  id: string
+  at: number
+  lane: Lane
+  label: string
+  agent: string | null
+  durationMs: number | null
+  result: Result | null
+}
+export type Snapshot = { hubs: HubView[]; agents: AgentView[]; log: LogView[] }
 
 export function createModel(options: { maxNodes?: number } = {}): Model {
-  return { hubs: [], inFlight: {}, maxNodes: options.maxNodes ?? DEFAULTS.maxNodes }
+  return { hubs: [], inFlight: {}, maxNodes: options.maxNodes ?? DEFAULTS.maxNodes, agents: [], log: [] }
 }
 
-// A subagent has been spawned by `parent`. If its Hub already appeared because
-// one of its calls came first, the parent is corrected to the real one.
-export function spawnHub(
+// A subagent has been spawned by `parent` (null: the main session) as `type`.
+// If its calls came first, what was guessed about it is corrected.
+export function spawnAgent(
   model: Model,
   id: string,
-  parent: string,
-  _now: number,
+  parent: string | null,
+  type: string | null,
+  now: number,
 ): Model {
-  if (model.hubs.some(hub => hub.id === id)) {
+  if (model.agents.some(agent => agent.id === id)) {
     return {
       ...model,
-      hubs: model.hubs.map(hub => (hub.id === id ? { ...hub, parent } : hub)),
+      agents: model.agents.map(agent =>
+        agent.id === id ? { ...agent, parent, type: type ?? agent.type, endedAt: null, lastActive: now } : agent,
+      ),
+      // Its rows made before its name was known take it now.
+      log: type === null ? model.log : model.log.map(entry => (entry.agent === id ? { ...entry, agentName: nameOf(type, id) } : entry)),
     }
   }
 
   return {
     ...model,
-    hubs: [...model.hubs, { id, parent, nodes: {}, merged: {}, endedAt: null }],
+    agents: [...model.agents, { id, parent, type, startedAt: now, endedAt: null, lastActive: now, running: 0 }],
   }
 }
 
-// A subagent has finished: its Hub starts to fade. The main Hub, an unknown
-// Hub and one already ended are left alone.
-export function endHub(model: Model, id: string, now: number): Model {
-  const target = model.hubs.find(hub => hub.id === id)
-  if (target === undefined || id === 'main' || target.endedAt !== null) return model
+// A subagent has finished: its label starts to fade. An unknown one, or one
+// already ended, is left alone.
+export function endAgent(model: Model, id: string, now: number): Model {
+  const target = model.agents.find(agent => agent.id === id)
+  if (target === undefined || target.endedAt !== null) return model
 
   return {
     ...model,
-    hubs: model.hubs.map(hub => (hub.id === id ? { ...hub, endedAt: now } : hub)),
+    agents: model.agents.map(agent => (agent.id === id ? { ...agent, endedAt: now } : agent)),
   }
 }
 
-// An Activity has started: its Node appears (or is touched again) on its Lane.
+// One more (or one fewer) call running in a subagent, seen at `now`.
+function touchAgent(agents: AgentData[], id: string | null, delta: number, now: number): AgentData[] {
+  if (id === null) return agents
+  const known = agents.some(agent => agent.id === id)
+  // A late finish for one already dropped brings no label back.
+  if (!known && delta <= 0) return agents
+  const list = known
+    ? agents
+    : // A subagent seen for the first time hangs off the main session until told more.
+      [...agents, { id, parent: null, type: null, startedAt: now, endedAt: null, lastActive: now, running: 0 }]
+
+  return list.map(agent =>
+    agent.id === id
+      ? {
+          ...agent,
+          running: Math.max(0, agent.running + delta),
+          lastActive: now,
+          // A call from one thought done shows it is still at work.
+          endedAt: delta > 0 ? null : agent.endedAt,
+        }
+      : agent,
+  )
+}
+
+// An Activity has started: its Node appears (or is touched again) on its Lane
+// of the one Hub, and it heads the table.
 export function record(model: Model, activity: Activity, now: number): Model {
-  const hubId = activity.agentId ?? 'main'
-  const existing = model.hubs.find(one => one.id === hubId)
-  // A subagent seen for the first time hangs off the main Hub until told more.
-  const hub = existing ?? {
-    id: hubId,
-    parent: hubId === 'main' ? null : 'main',
-    nodes: {},
-    merged: {},
-    endedAt: null,
-  }
+  const existing = model.hubs.find(one => one.id === MAIN)
+  const hub = existing ?? { id: MAIN, parent: null, nodes: {}, merged: {}, endedAt: null }
   const lane = hub.nodes[activity.lane] ?? []
   const nodes = lane.some(node => node.key === activity.key)
     ? lane.map(node =>
@@ -163,17 +239,30 @@ export function record(model: Model, activity: Activity, now: number): Model {
         },
       ]
   const updated = { ...hub, nodes: { ...hub.nodes, [activity.lane]: nodes } }
+  const entry: LogData = {
+    id: activity.id,
+    at: now,
+    lane: activity.lane,
+    label: activity.label,
+    agent: activity.agentId,
+    agentName:
+      activity.agentId === null
+        ? null
+        : nameOf(model.agents.find(agent => agent.id === activity.agentId)?.type ?? null, activity.agentId),
+    durationMs: null,
+    result: null,
+  }
 
   return trim({
     ...model,
     // A Hub keeps its place, so the drawing never shuffles.
-    hubs: existing
-      ? model.hubs.map(one => (one.id === hubId ? updated : one))
-      : [...model.hubs, updated],
+    hubs: existing ? model.hubs.map(one => (one.id === MAIN ? updated : one)) : [...model.hubs, updated],
     inFlight: {
       ...model.inFlight,
-      [activity.id]: { hub: hubId, lane: activity.lane, key: activity.key, startedAt: now },
+      [activity.id]: { hub: MAIN, lane: activity.lane, key: activity.key, startedAt: now, agent: activity.agentId },
     },
+    agents: touchAgent(model.agents, activity.agentId, 1, now),
+    log: [entry, ...model.log.filter(one => one.id !== activity.id)].slice(0, DEFAULTS.logRows),
   })
 }
 
@@ -244,6 +333,7 @@ export function finish(
   if (started === undefined) return model
 
   const { [id]: _done, ...inFlight } = model.inFlight
+  const durationMs = now - started.startedAt
   const hubs = model.hubs.map(hub =>
     hub.id !== started.hub
       ? hub
@@ -259,28 +349,49 @@ export function finish(
                     running: Math.max(0, node.running - 1),
                     lastTouched: now,
                     lastResult: result,
-                    lastDurationMs: now - started.startedAt,
+                    lastDurationMs: durationMs,
                   },
             ),
           },
         },
   )
 
-  return { ...model, hubs, inFlight }
+  return {
+    ...model,
+    hubs,
+    inFlight,
+    agents: touchAgent(model.agents, started.agent ?? null, -1, now),
+    log: model.log.map(entry => (entry.id === id ? { ...entry, durationMs, result } : entry)),
+  }
+}
+
+// How bright a subagent's label is at `now`: 1 while active, then fading out
+// once it ended, or once it has been quiet for `agentDormantMs`.
+function agentLight(agent: AgentData, now: number): { isActive: boolean; opacity: number } {
+  // A call running in it keeps it lit even once its Agent call has returned
+  // (a background subagent's returns at once).
+  const isActive = agent.running > 0 || (agent.endedAt === null && now - agent.lastActive < DEFAULTS.agentDormantMs)
+  if (isActive) return { isActive, opacity: 1 }
+  const fadingSince = agent.endedAt ?? agent.lastActive + DEFAULTS.agentDormantMs
+  return { isActive, opacity: Math.max(0, 1 - (now - fadingSince) / DEFAULTS.agentFadeMs) }
 }
 
 // Called now and then: any Activity running longer than `DEFAULTS.staleMs` is
 // presumed lost. Its Node stops running; no result or duration is recorded.
+// Subagents whose labels have faded out are dropped.
 export function sweep(model: Model, now: number): Model {
+  const agents = model.agents.filter(agent => agent.running > 0 || agentLight(agent, now).opacity > 0)
   const stale = Object.entries(model.inFlight).filter(
     ([, started]) => now - started.startedAt >= DEFAULTS.staleMs,
   )
-  if (stale.length === 0) return model
+  if (stale.length === 0) return agents.length === model.agents.length ? model : { ...model, agents }
 
   const inFlight = { ...model.inFlight }
   let hubs = model.hubs
+  let swept = agents
   for (const [id, started] of stale) {
     delete inFlight[id]
+    swept = touchAgent(swept, started.agent ?? null, -1, now)
     hubs = hubs.map(hub =>
       hub.id !== started.hub
         ? hub
@@ -298,7 +409,7 @@ export function sweep(model: Model, now: number): Model {
     )
   }
 
-  return { ...model, hubs, inFlight }
+  return { ...model, hubs, inFlight, agents: swept }
 }
 
 function brightnessOf(node: NodeData, now: number): number {
@@ -312,17 +423,20 @@ function brightnessOf(node: NodeData, now: number): number {
   return floorBrightness + (1 - floorBrightness) * fresh * (0.4 + 0.6 * heat)
 }
 
-export function snapshot(model: Model, now: number): Snapshot {
-  const opacityOf = (hub: HubData): number =>
-    hub.endedAt === null
-      ? 1
-      : Math.max(0, 1 - (now - hub.endedAt) / DEFAULTS.hubFadeMs)
+// A subagent's name: its type, or a short form of its id until that is known,
+// cut to `NAME_CHARS` so one long name cannot push its label out of its row.
+const NAME_CHARS = 24
+function nameOf(type: string | null, id: string): string {
+  const name = type ?? (id.length > 10 ? `${id.slice(0, 8)}…` : id)
+  return Array.from(name).length > NAME_CHARS ? `${Array.from(name).slice(0, NAME_CHARS - 1).join('')}…` : name
+}
 
+export function snapshot(model: Model, now: number): Snapshot {
   return {
-    hubs: model.hubs.filter(hub => opacityOf(hub) > 0).map(hub => ({
+    hubs: model.hubs.map(hub => ({
       id: hub.id,
       parent: hub.parent,
-      opacity: opacityOf(hub),
+      opacity: 1,
       lanes: LANES.map(lane => ({
         lane,
         merged: hub.merged[lane] ?? 0,
@@ -338,5 +452,9 @@ export function snapshot(model: Model, now: number): Snapshot {
         })),
       })),
     })),
+    agents: model.agents
+      .map(agent => ({ id: agent.id, label: nameOf(agent.type, agent.id), ...agentLight(agent, now) }))
+      .filter(agent => agent.opacity > 0),
+    log: model.log.map(({ agentName, ...entry }) => ({ ...entry, agent: agentName })),
   }
 }

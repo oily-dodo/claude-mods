@@ -1,4 +1,4 @@
-# Phase 3 handoff: the `/viz` pane on the desktop
+# Phase 3 handoff: the `/session-viz` pane on the desktop
 
 > **Superseded** by `phase-4-handoff.md` (2026-11-28). Both open issues
 > below are fixed, and several "desktop behaviours" here were wrong; see
@@ -14,7 +14,7 @@ session).
 - **Branch:** `odent/session-activity-viz-phase-3-96716c`, all work committed
   and nothing pushed. Repo workflow: a branch, then a PR into `main`, which
   the user merges.
-- **Mod folder:** `session-activity-viz/`. Run these commands from it:
+- **Mod folder:** `session-visualizer/`. Run these commands from it:
   - Test: `claude plugin test .`
   - Type-check: `node /Users/stephenvilotti/.npm/_npx/397d2194ba975aaa/node_modules/typescript/bin/tsc -p .`
   - Validate: `claude plugin validate .` (the author and icon warnings are
@@ -22,7 +22,7 @@ session).
 - **Status:** 103 tests pass, the types check, and validation passes. The
   test harness is green; **the desktop pane is not**. See the open issues
   below.
-- **Trying it:** the user runs `/viz demo` in the desktop app and watches
+- **Trying it:** the user runs `/session-viz demo` in the desktop app and watches
   the Viz pane. The `burst` demo is deterministic. Over 13 s it touches
   every Lane and spawns subagent `a1` at 4.6 s and `a2` (under `a1`) at
   6.1 s. They end at 10.5 s and 9 s.
@@ -49,7 +49,7 @@ out. In the 10:06 recording, the drawing never changed at all after the
 pane opened; only the Pulse layers moved.
 
 **Ruled out:** the engine side. A probe test, using the
-`register.test.tsx` harness to replay the user's exact sequence (`/viz
+`register.test.tsx` harness to replay the user's exact sequence (`/session-viz
 demo` three times over a full model), showed the pane is handed correct
 drawings every time. By 7 s it has 3 Hubs and a height of 1,087 to 1,166
 px; nothing is frozen and the sizes are fine. The desktop logs
@@ -196,7 +196,7 @@ Also saved in the user's auto-memory as `desktop-svg-pane-gotchas`.
 ## How to look at what the pane really does
 
 The test harness cannot show desktop rendering. What worked was the user
-screen-recording `/viz demo` and analysing **every frame**: about 750
+screen-recording `/session-viz demo` and analysing **every frame**: about 750
 frames at 30 fps, never a few stills. The scripts are in
 `docs/spike/video-tools/`.
 

@@ -1,4 +1,4 @@
-# Handoff into Phase 4: the `/viz` pane after Phase 3
+# Handoff into Phase 4: the `/session-viz` pane after Phase 3
 
 Written 2026-11-28 for a fresh session. Read this first, then
 `phase-3-findings.md` (its "Second session" section is the current truth).
@@ -11,7 +11,7 @@ Written 2026-11-28 for a fresh session. Read this first, then
   `odent/session-activity-viz-phase-3-96716c`. All work is committed;
   nothing is pushed. Repo workflow: a branch, then a PR into `main`, which
   the user merges.
-- **Mod folder:** `session-activity-viz/`. Run these from it:
+- **Mod folder:** `session-visualizer/`. Run these from it:
   - Test: `claude plugin test .` (116 pass)
   - Type-check: `node /Users/stephenvilotti/.npm/_npx/397d2194ba975aaa/node_modules/typescript/bin/tsc -p .`
     (needs `.claude-plugin/types/`, which the engine writes when it loads
@@ -21,7 +21,7 @@ Written 2026-11-28 for a fresh session. Read this first, then
   this worktree's mod folder, so edits reloaded at the end of each turn. A
   new session gets its own dev-mods folder; relink or load with
   `--plugin-dir` if hot reload is wanted.
-- **Trying it:** the user runs `/viz reset`, then `/viz demo`, and watches
+- **Trying it:** the user runs `/session-viz reset`, then `/session-viz demo`, and watches
   the Viz pane. `burst` (13 s) touches every Lane and spawns subagents
   `a1` (Explore) and `a2` (general-purpose, under `a1`).
 
@@ -50,7 +50,7 @@ Seen by the user in the desktop app, in both light and dark mode:
 - The call table under the drawing: the last 10 calls, with green/red
   Result and a green-to-red Took scale.
 - New Nodes appear with their shadow and tether when the Pulse arrives.
-- A steady first draw (grow-only view box), and `/viz reset`.
+- A steady first draw (grow-only view box), and `/session-viz reset`.
 
 ## Where the code is
 

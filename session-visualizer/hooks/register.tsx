@@ -162,23 +162,23 @@ const TIMING = {
 
 // ---- State ------------------------------------------------------------------
 
-const PANE = 'session-activity-viz'
+const PANE = 'session-visualizer'
 const TITLE = 'Viz'
 
 // Bump a tag when the code's idea of the value changes: a value stored under
 // another tag (by an older version, which outlives a reload) reads as initial.
 const modelAtom = atom(
-  { plugin: 'session-activity-viz', key: 'model' } as const,
+  { plugin: 'session-visualizer', key: 'model' } as const,
   createModel(),
   { shape: 'model-3' },
 )
 const pulsesAtom = atom(
-  { plugin: 'session-activity-viz', key: 'pulses' } as const,
+  { plugin: 'session-visualizer', key: 'pulses' } as const,
   createPulses(),
   { shape: 'pulses-1' },
 )
 const frameAtom = atom(
-  { plugin: 'session-activity-viz', key: 'frame' } as const,
+  { plugin: 'session-visualizer', key: 'frame' } as const,
   { rest: null, layers: [], pulses: [], banner: null, log: [] } as Frame,
   { shape: 'frame-6' },
 )
@@ -223,7 +223,7 @@ function awaitPulse(key: string, arrives: number): void {
 let settleTimer: Timer | null = null
 // Wakes a flush when the oldest Pulse layer is over, to take it away.
 let pulseTimer: Timer | null = null
-// The pane's width in columns when it was last drawn, for `/viz stats`. A
+// The pane's width in columns when it was last drawn, for `/session-viz stats`. A
 // module variable: a drawing may not write `$.state`.
 let paneColumns: number | null = null
 let lastFlushAt = -Infinity
@@ -486,7 +486,7 @@ async function flush($: Host): Promise<void> {
       }
     }
     const banner =
-      frozen === null ? null : `Frozen: ${frozen}. Collection goes on; /viz resumes drawing.`
+      frozen === null ? null : `Frozen: ${frozen}. Collection goes on; /session-viz resumes drawing.`
     // An unchanged drawing is not sent again, so an idle pane costs nothing.
     const pulsesChanged =
       pulseLayers.length !== lastFrame.pulses.length ||
@@ -637,10 +637,10 @@ async function startDemo($: Host, scenario: Scenario): Promise<number> {
 
 const DEMOS = Object.keys(SCENARIOS).join('|')
 const USAGE = [
-  '/viz                  open or close the Viz (or resume a frozen one)',
-  `/viz demo [${DEMOS}]  play made-up Activities (burst when none is named)`,
-  '/viz stats [reset]    the self-meter, or start it again',
-  '/viz reset            clear the Viz back to an empty pane',
+  '/session-viz                  open or close the Viz (or resume a frozen one)',
+  `/session-viz demo [${DEMOS}]  play made-up Activities (burst when none is named)`,
+  '/session-viz stats [reset]    the self-meter, or start it again',
+  '/session-viz reset            clear the Viz back to an empty pane',
 ].join('\n')
 
 const ms = (value: number): string => `${value.toFixed(2)} ms`
@@ -693,7 +693,7 @@ async function toggle($: Host): Promise<string> {
 // Back to an empty pane: every Node, subagent label, table row and Pulse so
 // far is let go, and a running demo stops. Activity is collected again at
 // once; the pane stays open or closed as it was, and the self-meter keeps
-// counting (`/viz stats reset` starts that again).
+// counting (`/session-viz stats reset` starts that again).
 async function reset($: Host): Promise<string> {
   demo?.timer.cancel()
   demo = null
@@ -760,7 +760,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     try {
       await $.command.register({
-        name: 'viz',
+        name: 'session-viz',
         description: 'Open or close the Viz, play a demo, or show its self-meter',
         argumentHint: '[demo [burst|rate|flood|nodes] | stats [reset] | reset]',
       })
@@ -834,14 +834,14 @@ export const register: Register = on => {
     return ran
   }).catch(($, e, next) => next(e))
 
-  // The person's close mark closes the pane; the Viz stops drawing until /viz.
+  // The person's close mark closes the pane; the Viz stops drawing until /session-viz.
   on('ui.close', ($, e, next) => {
     if (e.id === PANE) closed()
 
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  on('command.run', { command: 'viz' }, async ($, e) => {
+  on('command.run', { command: 'session-viz' }, async ($, e) => {
     try {
       return { text: await command($, e.args) }
     } catch (error) {
@@ -868,7 +868,7 @@ export const register: Register = on => {
       <Box flexDirection="column">
         {frame.banner !== null && <Text bold>{frame.banner}</Text>}
         {frame.rest === null ? (
-          <Text dimColor>No Activity yet. Try /viz demo.</Text>
+          <Text dimColor>No Activity yet. Try /session-viz demo.</Text>
         ) : (
           // Each drawing is keyed by when it was made, so one the surface
           // already shows keeps its frame from one draw to the next.

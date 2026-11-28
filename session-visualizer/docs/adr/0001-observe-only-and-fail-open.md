@@ -27,7 +27,7 @@ error is swallowed and the session carries on (fail-open). The only things the
 mod reads are the engine's own events and the configured hook timeouts, and it
 writes nothing outside its own state.
 
-This does not apply to the mod's own `/viz` commands and its own pane, which it
+This does not apply to the mod's own `/session-viz` commands and its own pane, which it
 may open, close and draw freely.
 
 ## Consequences

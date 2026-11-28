@@ -6,11 +6,11 @@ import { OK_COLOR } from './lib/table'
 // The kit runs tests with a console; the mod's own typings have none.
 declare const console: { log: (...parts: unknown[]) => void }
 
-// Runs `/viz <args>` as the person typing it would.
+// Runs `/session-viz <args>` as the person typing it would.
 const viz = async ($: Engine, args: string): Promise<string> =>
   (
     await $.command.run({
-      command: 'viz',
+      command: 'session-viz',
       args,
       origin: { kind: 'composer' },
       presentation: { isFullscreen: true, columns: 160 },
@@ -21,16 +21,16 @@ const viz = async ($: Engine, args: string): Promise<string> =>
 // test's own hooks stand for what lies beneath the mod (the tools, the pane
 // host, the clock). Each is named for what it proves.
 
-const PANE_ID = 'session-activity-viz'
+const PANE_ID = 'session-visualizer'
 const START = 1_700_000_000_000
 
 // What sits beneath the mod in every test: a mocked clock, a pane host that
-// remembers what is open, and a command registry that accepts /viz.
+// remembers what is open, and a command registry that accepts /session-viz.
 function world(on: On) {
   const clock = mock.clock(on, { now: START })
   const open = new Set<string>()
   const opens: unknown[] = []
-  on('command.register', () => ({ value: { command: 'viz' } }))
+  on('command.register', () => ({ value: { command: 'session-viz' } }))
   on('ui.open', (_, e) => {
     open.add(e.id)
     opens.push(e)
@@ -55,7 +55,7 @@ function world(on: On) {
 }
 
 const PANE = {
-  plugin: 'session-activity-viz',
+  plugin: 'session-visualizer',
   component: 'Pane',
   requestId: PANE_ID,
   props: {
@@ -68,7 +68,7 @@ const PANE = {
   },
 } as const
 
-// One line of `/viz stats`, by its label, as a number.
+// One line of `/session-viz stats`, by its label, as a number.
 function stat(text: string, label: string, at = 0): number {
   const line = text.split('\n').find(one => one.startsWith(`${label}:`))
   if (line === undefined) throw new Error(`no "${label}" line in:\n${text}`)
@@ -136,7 +136,7 @@ test('a thrown recording error never reaches the session', async ($, on) => {
 
 // ---- The pane ------------------------------------------------------------------
 
-test('/viz opens the pane and draws the Viz as an interactive SVG; /viz again closes it', async ($, on) => {
+test('/session-viz opens the pane and draws the Viz as an interactive SVG; /session-viz again closes it', async ($, on) => {
   const { clock, open } = world(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
@@ -222,7 +222,7 @@ test('the terminal, which has no Svg, says the Viz needs the desktop app', async
 // ---- Stress scenarios and budgets -----------------------------------------------
 
 // Runs a demo with the pane open, moving the clock in 100 ms steps (the way
-// real time would reach the timers), and returns `/viz stats` at the end.
+// real time would reach the timers), and returns `/session-viz stats` at the end.
 async function runDemo(
   $: Engine,
   clock: ReturnType<typeof mock.clock>,
@@ -367,7 +367,7 @@ test('a new Node is drawn hidden until its outbound Pulse reaches it', async ($,
   await ui.unmount()
 })
 
-test('/viz reset clears the pane back to empty and stops a running demo; Activity is collected again', async ($, on) => {
+test('/session-viz reset clears the pane back to empty and stops a running demo; Activity is collected again', async ($, on) => {
   const { clock } = world(on)
   on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })

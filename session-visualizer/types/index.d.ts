@@ -109,7 +109,7 @@ export type Frame = { rest: Layer | null; layers: Layer[]; pulses: PulseLayer[];
 
 declare module 'claude-code' {
   interface PluginState {
-    'session-activity-viz': {
+    'session-visualizer': {
       model: Shaped<Model>
       pulses: Shaped<PulseState>
       frame: Shaped<Frame>

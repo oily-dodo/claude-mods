@@ -2,7 +2,7 @@
 
 ## Contexts
 
-- [Session Activity Viz](./session-activity-viz/docs/glossary/GLOSSARY.md): the live, animated picture of everything a session does (Hubs, Lanes, Strands, Nodes, Activities and Pulses)
+- [Session Visualizer](./session-visualizer/docs/glossary/GLOSSARY.md): the live, animated picture of everything a session does (Hubs, Lanes, Strands, Nodes, Activities and Pulses)
 
 ## Relationships
 

@@ -1,4 +1,4 @@
-# Session Activity Viz
+# Session Visualizer
 
 A live, animated picture of everything a Claude Code session does: the calls it makes, the files it touches, the hooks that run and the places it reaches. The mod only watches the session and never changes it.
 

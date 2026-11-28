@@ -1,4 +1,4 @@
-// The self-meter behind `/viz stats`: how long the mod's own handlers take, and
+// The self-meter behind `/session-viz stats`: how long the mod's own handlers take, and
 // how often Activities arrive and the pane is redrawn. Plain data, but kept in
 // a module variable rather than `$.state`: it measures this copy of the code,
 // and writing it on every Activity would cost more than it measures.

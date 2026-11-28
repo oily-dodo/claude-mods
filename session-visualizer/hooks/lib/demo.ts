@@ -3,7 +3,7 @@ import { labelFor } from './labels'
 import type { Result } from './model'
 import type { Lane } from './types'
 
-// Scripted, made-up Activities for `/viz demo`. The same scripts are the input
+// Scripted, made-up Activities for `/session-viz demo`. The same scripts are the input
 // of the stress tests, so what the person watches is what the tests measure.
 // Pure: each script is a list of steps at fixed times, nothing random.
 

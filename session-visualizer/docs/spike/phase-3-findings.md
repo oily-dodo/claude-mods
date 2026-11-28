@@ -1,4 +1,4 @@
-# Phase 3 spike: what the /viz demo found
+# Phase 3 spike: what the /session-viz demo found
 
 Date: 2026-11-27, updated 2026-11-28 (see "Second session" below, which
 supersedes the first where they differ). Written for ADR 0002 (how the Viz is
@@ -67,8 +67,8 @@ so none overlap; the rest on hover. The knobs are `VIEW` and `PALETTE` in
 
 ## Second session (2026-11-28): the desktop pane made to work
 
-The user saw every item below working in the desktop app (`/viz reset`, then
-`/viz demo`). 116 tests pass, the types check, and validation passes.
+The user saw every item below working in the desktop app (`/session-viz reset`, then
+`/session-viz demo`). 116 tests pass, the types check, and validation passes.
 
 ### How the desktop really draws a pane
 
@@ -107,7 +107,7 @@ Several facts in the first handoff were wrong; these replace them.
 | Pulses all one colour | Lost in a refactor. | Blue going out, green back on success, red back on an error or block. |
 | New Node's shadow and tether showed before the sphere | Only the sphere waited for its Pulse. | Shadow and tether pieces wait with it (`opacity="0"` then the reveal animation); a link between two Nodes waits for the later one. |
 | The plate shook during the first draw | The view box was refitted tightly every frame, so it zoomed in and out (about 10% over 0.5 s) as the outline changed; an empty first frame with a tiny box made a "giant Hub" flash. | The view box only grows while things arrive and closes in once after `viewRelaxMs` (8 s) without growth; nothing is drawn before the first Activity. |
-| No way to start over | (new) | `/viz reset`: an empty pane, timers and the demo stopped, Activity collected again from then. |
+| No way to start over | (new) | `/session-viz reset`: an empty pane, timers and the demo stopped, Activity collected again from then. |
 
 ### Engine facts found
 

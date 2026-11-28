@@ -77,9 +77,10 @@ const GEOMETRY_OVERRIDES: Partial<typeof GEOMETRY> = {
 }
 Object.assign(GEOMETRY, GEOMETRY_OVERRIDES)
 
-// How fast a Pulse travels, against the 500 ms each way in pulses.ts: 0.7 is
-// 70% of that speed, so each way takes about 714 ms.
-const PULSE_SPEED = 0.3
+// How fast a Pulse travels, against the 500 ms each way in pulses.ts: 0.4 is
+// 40% of that speed, so each way takes about 1250 ms. (Was 0.3, 1667 ms; sped
+// up by a third because Pulses outlasted the calls they showed.)
+const PULSE_SPEED = 0.4
 Object.assign(PULSE, { travelMs: Math.round(500 / PULSE_SPEED) })
 
 const DRAWING = {

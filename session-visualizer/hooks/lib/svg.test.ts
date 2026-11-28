@@ -535,3 +535,10 @@ test('a Hub slid off the middle keeps every badge on the ring and on its spoke, 
     expect(Math.abs((((angle - lane.angle) % 360) + 540) % 360 - 180) < 1e-6).toBe(true)
   }
 })
+
+test('a Hooks Node with a heat is tinted green to red, one without is not', () => {
+  const svg = (extra: Partial<NodeView>): string => svgOf(draw(hubView('main', null, { Hooks: [nodeView('Stop', extra)] })))
+  expect(svg({ heat: 0 })).toContain('fill:hsl(120 ')
+  expect(svg({ heat: 1 })).toContain('fill:hsl(0 ')
+  expect(svg({})).not.toContain('fill:hsl(')
+})

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Hook, Register } from 'claude-code'
 
-import type { Frame, Layer } from '../types'
+import type { Frame, HookBook as SavedBook, Layer } from '../types'
 import { toActivity } from './lib/activity'
 import type { ToolCall } from './lib/activity'
 import { SCENARIOS, isScenario, lengthOf, script } from './lib/demo'
@@ -21,6 +21,7 @@ import {
   endAgent,
   finish,
   record,
+  setHover,
   snapshot,
   spawnAgent,
   sweep,
@@ -37,7 +38,19 @@ import { PULSE, createPulses, play, request } from './lib/pulses'
 import type { PulseState } from './lib/pulses'
 import { PALETTE, SVG_LIMIT, buildPulseSvg, buildSvg, unionBounds, viewBounds } from './lib/svg'
 import type { Reveal } from './lib/svg'
-import { ERROR_COLOR, OK_COLOR, tookColor } from './lib/table'
+import { ERROR_COLOR, OK_COLOR, heatColor, tookColor } from './lib/table'
+import {
+  createBook,
+  eventRows,
+  forWhat,
+  heatOf,
+  hoverFor,
+  limitsFrom,
+  noteRun,
+  outcomeOf,
+  worstRows,
+} from './lib/hooktiming'
+import type { HookBook, HookRun, Limits } from './lib/hooktiming'
 
 // The wiring of the Viz. Every tunable lives here; the logic it calls is pure
 // and lives in ./lib. Every hook is passive (ADR-0001): it records, swallows
@@ -177,10 +190,17 @@ const pulsesAtom = atom(
   createPulses(),
   { shape: 'pulses-1' },
 )
+const emptyFrame = (): Frame => ({ rest: null, layers: [], pulses: [], banner: null, log: [], hookWorst: [], hookEvents: [] })
 const frameAtom = atom(
   { plugin: 'session-visualizer', key: 'frame' } as const,
-  { rest: null, layers: [], pulses: [], banner: null, log: [] } as Frame,
-  { shape: 'frame-6' },
+  emptyFrame(),
+  { shape: 'frame-7' },
+)
+// The timed hook runs (see lib/hooktiming.ts).
+const hooksAtom = atom(
+  { plugin: 'session-visualizer', key: 'hooks' } as const,
+  createBook() as SavedBook,
+  { shape: 'hooks-1' },
 )
 
 type Host = Parameters<Hook<'session.start'>>[0]
@@ -192,6 +212,7 @@ type Applied =
   | Omit<Extract<Step, { kind: 'end' }>, 'at'>
   | Omit<Extract<Step, { kind: 'spawn' }>, 'at'>
   | Omit<Extract<Step, { kind: 'endHub' }>, 'at'>
+  | Omit<Extract<Step, { kind: 'hook' }>, 'at'>
 
 // The working copy. `$.state` holds the saved copy, written by `flush`, which
 // is what a reload of this module starts from.
@@ -204,7 +225,11 @@ let isOpen = false
 const spawnedBy = new Map<string, Set<string>>()
 // The budget that froze the drawing, said in words; null while drawing.
 let frozen: string | null = null
-let lastFrame: Frame = { rest: null, layers: [], pulses: [], banner: null, log: [] }
+let lastFrame: Frame = emptyFrame()
+// Every hook event's timed runs, and what the settings configure for each.
+let book: HookBook = createBook()
+let limits: Limits = {}
+let hookSeq = 0
 // When the rest drawing was last replaced (see `settle`).
 let restSince = -Infinity
 
@@ -297,6 +322,23 @@ const noteError = (error: unknown): void => {
 
 // ---- Recording --------------------------------------------------------------
 
+// One timed run of a hook event goes in the book, and its Node's hover with it.
+function noteHook(run: HookRun): void {
+  book = noteRun(book, run)
+  model = setHover(model, 'Hooks', run.event, hoverFor(run.event, book, limits))
+}
+
+// How near each event's last run came to its limit, by event.
+function hookHeat(): Record<string, number> {
+  const heat: Record<string, number> = {}
+  for (const [event, stats] of Object.entries(book.events)) {
+    const share = heatOf(stats.lastMs, stats.lastLimitMs)
+    if (share !== null) heat[event] = share
+  }
+
+  return heat
+}
+
 // The handler: what each hook (and each demo step) does with one Activity.
 // Pure work on the working copy and nothing awaited, so it is all the time a
 // hook adds, and that time is what the meter's p95 measures.
@@ -341,6 +383,9 @@ function ingest($: Host, change: Applied, at: number): void {
         break
       case 'endHub':
         model = endAgent(model, change.hub, at)
+        break
+      case 'hook':
+        noteHook({ ...change.run, id: `hook-${++hookSeq}`, at })
         break
     }
     noteEvent(meter, at)
@@ -404,13 +449,17 @@ async function flush($: Host): Promise<void> {
     let svg = plainSvg(top)
     // The table under the drawing: kept as it was while the drawing is frozen.
     let log = lastFrame.log
+    let hookWorst = lastFrame.hookWorst
+    let hookEvents = lastFrame.hookEvents
     let aspect = top?.aspect ?? 1
     // Nothing is drawn until there is something to draw: an empty drawing
     // has a tiny view, and the first real one would zoom out from it, the Hub
     // filling the pane for a moment.
     if (frozen === null && model.hubs.length > 0) {
-      const view = snapshot(model, at)
+      const view = snapshot(model, at, hookHeat())
       log = view.log
+      hookWorst = worstRows(book)
+      hookEvents = eventRows(book)
       const laid = layout(view, spread(view.hubs))
       const drawnLayout = applyPivot(laid, steer(laid.hubs))
       const hold = holdView(viewBounds(drawnLayout), at)
@@ -491,7 +540,9 @@ async function flush($: Host): Promise<void> {
     const pulsesChanged =
       pulseLayers.length !== lastFrame.pulses.length ||
       pulseLayers.some((layer, i) => layer.id !== lastFrame.pulses[i]?.id)
-    const logChanged = JSON.stringify(log) !== JSON.stringify(lastFrame.log)
+    const logChanged =
+      JSON.stringify([log, hookWorst, hookEvents]) !==
+      JSON.stringify([lastFrame.log, lastFrame.hookWorst, lastFrame.hookEvents])
     if (svg !== plainSvg(top) || banner !== lastFrame.banner || pulsesChanged || logChanged) {
       const isNewDrawing = svg !== plainSvg(top) && svg !== ''
       const newest = { id: at, svg, aspect }
@@ -504,7 +555,7 @@ async function flush($: Host): Promise<void> {
         rest = restOf(newest)
         restSince = at
       }
-      lastFrame = { rest, layers, pulses: pulseLayers, banner, log }
+      lastFrame = { rest, layers, pulses: pulseLayers, banner, log, hookWorst, hookEvents }
       noteRedraw(meter, at)
       await update($, frameAtom, () => lastFrame)
       if (isNewDrawing) settle($)
@@ -524,6 +575,7 @@ async function flush($: Host): Promise<void> {
   lastSaveAt = at
   await update($, modelAtom, () => model)
   await update($, pulsesAtom, () => pulses)
+  await update($, hooksAtom, () => book)
 }
 
 // The rest drawing as a copy of `layer`, with the same id (so it is known as
@@ -567,6 +619,10 @@ function settle($: Host, after = TIMING.settleMs): void {
 // The columns of the call table: what each shows, and its width in cells (the
 // name takes what is left).
 const COLUMNS = { time: 9, lane: 12, agent: 17, took: 8, result: 8 }
+
+// The columns of the two Hooks lists (the event takes what is left).
+const HOOK_COLUMNS = { time: 9, forWhat: 12, took: 9, limit: 8, result: 10 }
+const EVENT_COLUMNS = { runs: 7, slowest: 10, average: 10, timeouts: 10 }
 
 const two = (value: number): string => String(value).padStart(2, '0')
 // A call's start as the clock on the wall reads it.
@@ -711,11 +767,13 @@ async function reset($: Host): Promise<string> {
   held = null
   frozen = null
   restSince = -Infinity
-  lastFrame = { rest: null, layers: [], pulses: [], banner: null, log: [] }
+  lastFrame = emptyFrame()
+  book = createBook()
   drawn = { chars: 0, nodes: 0, merged: 0, hubs: 0, playing: 0 }
   await update($, modelAtom, () => model)
   await update($, pulsesAtom, () => pulses)
   await update($, frameAtom, () => lastFrame)
+  await update($, hooksAtom, () => book)
   if (isOpen) schedule($)
 
   return 'The Viz is reset: an empty pane, and Activity is collected again from now.'
@@ -775,9 +833,18 @@ export const register: Register = on => {
       model = await read($, modelAtom)
       pulses = await read($, pulsesAtom)
       lastFrame = await read($, frameAtom)
+      book = await read($, hooksAtom)
       if (await isShown($)) opened($)
     } catch (error) {
       noteError(error)
+    }
+    // What the settings configure for each hook event: its candidates and its
+    // shortest timeout. Read once per session; a failed read leaves no limits.
+    try {
+      limits = limitsFrom(await $.settings.read({ key: 'hooks' }))
+    } catch {
+      // Limits are optional: without them nothing is judged timed out.
+      limits = {}
     }
 
     return next(e)
@@ -814,6 +881,35 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
   // Should the hook itself fail, `next(e)` runs the call, or replays what it
   // already settled to: the session never sees the Viz's failure.
+
+  // Passive: times the classic events (the settings hooks' own) as the chain
+  // runs beneath this module, and hands the result back untouched. A run is
+  // recorded after the fact, so a hook of ours can never delay or alter it.
+  on('classic.*', async ($, e, next) => {
+    const event = String((next as { event?: unknown }).event ?? 'unknown').replace(/^classic\./, '')
+    const id = `hook-${++hookSeq}`
+    const startedAt = now()
+    const began = performance.now()
+    try {
+      ingest($, { kind: 'start', activity: { id, agentId: null, lane: 'Hooks', key: event, label: event, hover: event } }, startedAt)
+    } catch (error) {
+      noteError(error)
+    }
+    // The engine's result, handed back as it came: typed `never` so it fits
+    // whichever event this is, and read here only through `unknown`.
+    const ran = await (next as unknown as (e: unknown) => Promise<never>)(e)
+    try {
+      const ms = performance.now() - began
+      const limitMs = limits[event]?.limitMs ?? null
+      const outcome = outcomeOf(ran, ms, limitMs)
+      noteHook({ id, at: startedAt, event, forWhat: forWhat(e), ms, limitMs, outcome })
+      ingest($, { kind: 'end', id, result: outcome === 'ok' ? 'ok' : 'error' }, now())
+    } catch (error) {
+      noteError(error)
+    }
+
+    return ran
+  }).catch(($, e, next) => (next as unknown as (e: unknown) => Promise<never>)(e))
 
   // A subagent starts: its label (named by its type) appears under the Agents
   // badge. Passive, as above: the spawn goes on and comes back as it was.
@@ -952,6 +1048,63 @@ export const register: Register = on => {
                   >
                     {row.result ?? 'running'}
                   </Text>
+                </Box>
+              </Box>
+            ))}
+          </Box>
+        )}
+        {/* The five worst hook runs: timed-out ones pinned first, in red; Took
+            on the call table's scale, against each run's own limit. */}
+        {frame.hookWorst.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Text bold>Slowest hook runs</Text>
+            <Box flexDirection="row">
+              <Box width={HOOK_COLUMNS.time}><Text dimColor bold>Time</Text></Box>
+              <Box flexGrow={1} flexShrink={1}><Text dimColor bold>Event</Text></Box>
+              <Box width={HOOK_COLUMNS.forWhat}><Text dimColor bold>For</Text></Box>
+              <Box width={HOOK_COLUMNS.took}><Text dimColor bold>Took</Text></Box>
+              <Box width={HOOK_COLUMNS.limit}><Text dimColor bold>Limit</Text></Box>
+              <Box width={HOOK_COLUMNS.result}><Text dimColor bold>Result</Text></Box>
+            </Box>
+            {frame.hookWorst.map(run => (
+              <Box key={`hook-run-${run.id}`} flexDirection="row">
+                <Box width={HOOK_COLUMNS.time}><Text dimColor>{clockTime(run.at)}</Text></Box>
+                <Box flexGrow={1} flexShrink={1}>
+                  <Text wrap="truncate-end" color={run.outcome === 'timeout' ? ERROR_COLOR : undefined}>{run.event}</Text>
+                </Box>
+                <Box width={HOOK_COLUMNS.forWhat}><Text wrap="truncate-end" dimColor>{run.forWhat}</Text></Box>
+                <Box width={HOOK_COLUMNS.took}>
+                  <Text color={run.limitMs === null ? undefined : heatColor(run.ms / run.limitMs)}>{took(run.ms)}</Text>
+                </Box>
+                <Box width={HOOK_COLUMNS.limit}><Text dimColor>{run.limitMs === null ? 'none' : took(run.limitMs)}</Text></Box>
+                <Box width={HOOK_COLUMNS.result}>
+                  <Text color={run.outcome === 'ok' ? OK_COLOR : ERROR_COLOR}>
+                    {run.outcome === 'timeout' ? 'timed out' : run.outcome}
+                  </Text>
+                </Box>
+              </Box>
+            ))}
+          </Box>
+        )}
+        {/* One row per hook event. */}
+        {frame.hookEvents.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Text bold>Hook events</Text>
+            <Box flexDirection="row">
+              <Box flexGrow={1} flexShrink={1}><Text dimColor bold>Event</Text></Box>
+              <Box width={EVENT_COLUMNS.runs}><Text dimColor bold>Runs</Text></Box>
+              <Box width={EVENT_COLUMNS.slowest}><Text dimColor bold>Slowest</Text></Box>
+              <Box width={EVENT_COLUMNS.average}><Text dimColor bold>Average</Text></Box>
+              <Box width={EVENT_COLUMNS.timeouts}><Text dimColor bold>Timeouts</Text></Box>
+            </Box>
+            {frame.hookEvents.map(row => (
+              <Box key={`hook-event-${row.event}`} flexDirection="row">
+                <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end">{row.event}</Text></Box>
+                <Box width={EVENT_COLUMNS.runs}><Text>{row.runs}</Text></Box>
+                <Box width={EVENT_COLUMNS.slowest}><Text>{took(row.slowestMs)}</Text></Box>
+                <Box width={EVENT_COLUMNS.average}><Text>{took(row.averageMs)}</Text></Box>
+                <Box width={EVENT_COLUMNS.timeouts}>
+                  <Text color={row.timeouts > 0 ? ERROR_COLOR : undefined} dimColor={row.timeouts === 0}>{row.timeouts}</Text>
                 </Box>
               </Box>
             ))}

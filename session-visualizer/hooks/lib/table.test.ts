@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { ERROR_COLOR, OK_COLOR, TOOK_SCALE, tookColor } from './table'
+import { ERROR_COLOR, OK_COLOR, TOOK_SCALE, heatColor, tookColor } from './table'
 
 const step = (ms: number): number => (TOOK_SCALE as readonly string[]).indexOf(tookColor(ms))
 
@@ -22,4 +22,11 @@ test('past 500 ms a call reddens step by step, and is red from 5 s', () => {
 test('a time that is not a number stays green instead of throwing', () => {
   expect(tookColor(Number.NaN)).toBe(OK_COLOR)
   expect(tookColor(-5)).toBe(OK_COLOR)
+})
+
+test('heatColor runs the same scale over a share of a limit, held to 0..1', () => {
+  expect(heatColor(0)).toBe(OK_COLOR)
+  expect(heatColor(1)).toBe(ERROR_COLOR)
+  expect(heatColor(7)).toBe(ERROR_COLOR)
+  expect(heatColor(-1)).toBe(OK_COLOR)
 })

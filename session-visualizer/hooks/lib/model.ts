@@ -117,6 +117,8 @@ export type NodeView = {
   lastDurationMs: number | null
   // 1 while running, then fading to DEFAULTS.floorBrightness as it sits idle.
   brightness: number
+  // A Hooks Node only: how near its event's last run came to its limit, 0 to 1.
+  heat?: number | null
 }
 
 export type LaneView = { lane: Lane; nodes: NodeView[]; merged: number }
@@ -262,7 +264,12 @@ export function record(model: Model, activity: Activity, now: number): Model {
       [activity.id]: { hub: MAIN, lane: activity.lane, key: activity.key, startedAt: now, agent: activity.agentId },
     },
     agents: touchAgent(model.agents, activity.agentId, 1, now),
-    log: [entry, ...model.log.filter(one => one.id !== activity.id)].slice(0, DEFAULTS.logRows),
+    // A hook's run is not a call: it has the Hooks lists, so it does not crowd
+    // the table (every tool call raises at least one).
+    log:
+      activity.lane === 'Hooks'
+        ? model.log
+        : [entry, ...model.log.filter(one => one.id !== activity.id)].slice(0, DEFAULTS.logRows),
   })
 }
 
@@ -431,7 +438,9 @@ function nameOf(type: string | null, id: string): string {
   return Array.from(name).length > NAME_CHARS ? `${Array.from(name).slice(0, NAME_CHARS - 1).join('')}…` : name
 }
 
-export function snapshot(model: Model, now: number): Snapshot {
+// `hookHeat` is the closeness to its limit of each hook event's last run, by
+// event name; it tints the Nodes of the Hooks Lane.
+export function snapshot(model: Model, now: number, hookHeat: Readonly<Record<string, number>> = {}): Snapshot {
   return {
     hubs: model.hubs.map(hub => ({
       id: hub.id,
@@ -449,6 +458,7 @@ export function snapshot(model: Model, now: number): Snapshot {
           lastResult: node.lastResult,
           lastDurationMs: node.lastDurationMs,
           brightness: brightnessOf(node, now),
+          ...(lane === 'Hooks' && hookHeat[node.key] !== undefined ? { heat: hookHeat[node.key] } : {}),
         })),
       })),
     })),
@@ -456,5 +466,19 @@ export function snapshot(model: Model, now: number): Snapshot {
       .map(agent => ({ id: agent.id, label: nameOf(agent.type, agent.id), ...agentLight(agent, now) }))
       .filter(agent => agent.opacity > 0),
     log: model.log.map(({ agentName, ...entry }) => ({ ...entry, agent: agentName })),
+  }
+}
+
+// Sets what a Node says on hover, once it exists (the Hooks Lane's change with
+// every run). A Node that is not there is left alone.
+export function setHover(model: Model, lane: Lane, key: string, hover: string): Model {
+  return {
+    ...model,
+    hubs: model.hubs.map(hub => {
+      const nodes = hub.nodes[lane]
+      if (nodes === undefined || !nodes.some(node => node.key === key)) return hub
+
+      return { ...hub, nodes: { ...hub.nodes, [lane]: nodes.map(node => (node.key === key ? { ...node, hover } : node)) } }
+    }),
   }
 }

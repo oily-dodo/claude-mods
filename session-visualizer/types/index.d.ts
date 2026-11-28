@@ -59,6 +59,31 @@ export type SavedCall = {
   result: Result | null
 }
 
+// One timed run of a hook event, for the Hooks lists (see hooks/lib/hooktiming.ts).
+export type HookOutcome = 'ok' | 'blocked' | 'timeout'
+export type SavedHookRun = {
+  id: string
+  at: number
+  event: string
+  forWhat: string
+  ms: number
+  limitMs: number | null
+  outcome: HookOutcome
+}
+export type SavedEventStats = {
+  runs: number
+  slowestMs: number
+  totalMs: number
+  timeouts: number
+  lastMs: number
+  lastAt: number
+  lastLimitMs: number | null
+  lastOutcome: HookOutcome
+}
+export type HookBook = { events: Record<string, SavedEventStats>; worst: SavedHookRun[] }
+// One row of the per-event list.
+export type EventRow = { event: string; runs: number; slowestMs: number; averageMs: number; timeouts: number }
+
 export type Model = {
   hubs: SavedHub[]
   inFlight: Record<string, { hub: string; lane: Lane; key: string; startedAt: number; agent: string | null }>
@@ -105,7 +130,16 @@ export type PulseLayer = Layer & { until: number }
 // copy of the newest layer, while that layer still covers it) when the
 // drawing changes size and once it rests. `layers` are laid over it.
 // `log` is the table under the drawing: the latest calls, newest first.
-export type Frame = { rest: Layer | null; layers: Layer[]; pulses: PulseLayer[]; banner: string | null; log: CallRow[] }
+// `hookWorst` and `hookEvents` are the two Hooks lists under the table.
+export type Frame = {
+  rest: Layer | null
+  layers: Layer[]
+  pulses: PulseLayer[]
+  banner: string | null
+  log: CallRow[]
+  hookWorst: SavedHookRun[]
+  hookEvents: EventRow[]
+}
 
 declare module 'claude-code' {
   interface PluginState {
@@ -113,6 +147,7 @@ declare module 'claude-code' {
       model: Shaped<Model>
       pulses: Shaped<PulseState>
       frame: Shaped<Frame>
+      hooks: Shaped<HookBook>
     }
   }
 }

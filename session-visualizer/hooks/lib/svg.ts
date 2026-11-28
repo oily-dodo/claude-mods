@@ -759,13 +759,16 @@ function drawNode(
     waits && reveal.isNew ? ` opacity="0"${revealStyle(reveal.at) === '' ? '' : ` style="${revealStyle(reveal.at)}"`}` : slid
   const opacity = VIEW.minOpacity + (1 - VIEW.minOpacity) * node.brightness
   const flash =
-    litAt === undefined || litAt < -FLASH_MS ? '' : ` style="animation:f ${FLASH_MS}ms ${Math.round(litAt)}ms"`
+    litAt === undefined || litAt < -FLASH_MS ? '' : `animation:f ${FLASH_MS}ms ${Math.round(litAt)}ms`
+  // A Hooks Node is tinted green to red by how near its last run came to its limit.
+  const tint = node.heat === undefined || node.heat === null ? '' : `fill:hsl(${Math.round(120 * (1 - node.heat))} 65% 48%)`
+  const circleStyle = [tint, flash].filter(part => part !== '').join(';')
 
   // Positions to the whole unit (about a pixel), radii to the tenth: there
   // can be 300 Nodes, and the difference cannot be seen.
   return (
     `<g class="n${isNamed ? ' h' : ''}"${shown}><title>${esc(hoverText(node))}</title>${glow}` +
-    `<circle cx="${whole(at.x)}" cy="${whole(at.y)}" r="${n(r)}" fill-opacity="${n(opacity)}"${flash}/>` +
+    `<circle cx="${whole(at.x)}" cy="${whole(at.y)}" r="${n(r)}" fill-opacity="${n(opacity)}"${circleStyle === '' ? '' : ` style="${circleStyle}"`}/>` +
     `<text x="${whole(at.x)}" y="${whole(at.y + r + font)}">${esc(clip(node.label, LABEL_CHARS))}</text></g>`
   )
 }

@@ -29,3 +29,10 @@ export function tookColor(ms: number): string {
   const t = Math.min(1, Math.log(ms / greenMs) / Math.log(redMs / greenMs))
   return TOOK_SCALE[Math.round(t * (TOOK_SCALE.length - 1))] ?? ERROR_COLOR
 }
+
+// The same scale for a share of a limit used (0 to 1): a hook that used a tenth
+// of its limit is green, one at its limit is red.
+export function heatColor(heat: number): string {
+  const t = Math.min(1, Math.max(0, heat))
+  return TOOK_SCALE[Math.round(t * (TOOK_SCALE.length - 1))] ?? ERROR_COLOR
+}

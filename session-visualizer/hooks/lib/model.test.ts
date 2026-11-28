@@ -7,6 +7,7 @@ import {
   endAgent,
   finish,
   record,
+  setHover,
   snapshot,
   spawnAgent,
   sweep,
@@ -241,4 +242,34 @@ test('a very long subagent name is cut short', () => {
   const label = snapshot(model, 1).agents[0]?.label ?? ''
   expect(Array.from(label).length).toBe(24)
   expect(label.endsWith('…')).toBe(true)
+})
+
+test('a hook run touches its Node but never takes a row of the call table', () => {
+  const model = record(record(createModel(), read(), 1000), hookRun(), 1100)
+  expect(snapshot(model, 1100).log.map(row => row.lane)).toEqual(['Files'])
+  expect(snapshot(finish(model, 'h1', 'ok', 1200), 1200).hubs[0]?.lanes.find(l => l.lane === 'Hooks')?.nodes[0]?.lastDurationMs).toBe(100)
+})
+
+const hookRun = (): Activity => ({ id: 'h1', agentId: null, lane: 'Hooks', key: 'Stop', label: 'Stop', hover: 'Stop' })
+
+test('hookHeat tints the Hooks Nodes it names, and no other Node', () => {
+  const model = record(record(createModel(), hookRun(), 1000), read(), 1000)
+  const view = snapshot(model, 1000, { Stop: 0.8, '/p/a.ts': 1 })
+  const nodes = (lane: string) => view.hubs[0]?.lanes.find(one => one.lane === lane)?.nodes
+  expect(nodes('Hooks')?.[0]?.heat).toBe(0.8)
+  expect(nodes('Files')?.[0]?.heat).toBeUndefined()
+})
+
+test("setHover changes one Node's hover text and leaves a missing Node alone", () => {
+  const model = record(createModel(), hookRun(), 1000)
+  const changed = setHover(model, 'Hooks', 'Stop', '3 runs')
+  expect(snapshot(changed, 1000).hubs[0]?.lanes.find(l => l.lane === 'Hooks')?.nodes[0]?.hover).toBe('3 runs')
+  expect(setHover(model, 'Hooks', 'Nope', 'x')).toEqual(model)
+})
+
+test('a hook run touches its Node but never takes a row of the call table', () => {
+  const model = record(record(createModel(), read(), 1000), hookRun(), 1100)
+  expect(snapshot(model, 1100).log.map(row => row.lane)).toEqual(['Files'])
+  const done = finish(model, 'h1', 'ok', 1200)
+  expect(snapshot(done, 1200).hubs[0]?.lanes.find(l => l.lane === 'Hooks')?.nodes[0]?.lastDurationMs).toBe(100)
 })

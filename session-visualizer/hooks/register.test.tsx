@@ -134,6 +134,80 @@ test('a thrown recording error never reaches the session', async ($, on) => {
   expect(stat(text, 'recording errors') >= 1).toBe(true)
 })
 
+// ---- Hook timing (Phase 4a) -----------------------------------------------------
+
+// Real time, since a run is timed with `performance.now()`, not the mocked clock.
+async function sleep(ms: number): Promise<void> {
+  const until = performance.now() + ms
+  while (performance.now() < until) await Promise.resolve()
+}
+
+test('a settings event passes through untouched: the same answer comes back, whether it blocks or not', async ($, on) => {
+  world(on)
+  on('classic.Stop', () => ({ block: 'keep going' }))
+  on('classic.Notification', () => ({}))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  expect(await $.classic.Stop({ stop_hook_active: false })).toEqual({ block: 'keep going' })
+  expect(await $.classic.Notification({ message: 'hi', notification_type: 'idle_prompt' })).toEqual({})
+})
+
+test('a thrown recording error in the hook timer never reaches the session', async ($, on) => {
+  world(on)
+  on('state.get', { key: 'hooks' }, () => ({
+    value: { value: { shape: 'hooks-1', value: { events: 7, worst: 7 } }, version: 1 },
+  }))
+  on('classic.Stop', () => ({ block: 'keep going' }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  expect(await $.classic.Stop({ stop_hook_active: false })).toEqual({ block: 'keep going' })
+  expect(stat(await viz($, 'stats'), 'recording errors') >= 1).toBe(true)
+})
+
+test('a run that reaches the shortest timeout in the settings is listed as timed out, with its limit', async ($, on) => {
+  const { clock } = world(on)
+  // A 10 ms limit (settings give seconds), so a 40 ms hook is past it.
+  on('settings.read', () => ({
+    value: { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'slow.sh', timeout: 0.01 }] }] } },
+  }))
+  on('classic.Stop', async () => {
+    await sleep(40)
+    return {}
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, '')
+
+  await $.classic.Stop({ stop_hook_active: false })
+  await clock.advance(1_500)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+  expect(texts).toContain('Slowest hook runs')
+  expect(texts).toContain('Hook events')
+  expect(texts).toContain('timed out')
+  expect(texts).toContain('Stop')
+  // The Hooks Node is on the drawing, tinted red (its run used all of its limit).
+  const drawing = (await ui.findAll({ type: 'Svg' })).find(one => String(one.props.alt).startsWith('The Viz:'))
+  expect(String(drawing?.props.source)).toContain('fill:hsl(0 ')
+  await ui.unmount()
+})
+
+test('/session-viz demo fills both Hooks lists, the timed-out run first', async ($, on) => {
+  const { clock } = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, 'demo')
+  await clock.advance(12_500)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+  const first = texts.indexOf('Slowest hook runs')
+  expect(first >= 0).toBe(true)
+  expect(texts.indexOf('Hook events') > first).toBe(true)
+  expect(texts[texts.indexOf('Result', first) + 2]).toBe('PreToolUse')
+  expect(texts).toContain('timed out')
+  await ui.unmount()
+})
+
 // ---- The pane ------------------------------------------------------------------
 
 test('/session-viz opens the pane and draws the Viz as an interactive SVG; /session-viz again closes it', async ($, on) => {
@@ -305,7 +379,8 @@ test('with the pane closed nothing is drawn, though every Activity is still coll
   const text = await viz($, 'stats')
   console.log(`--- closed ---\n${text}`)
 
-  expect(stat(text, 'events/s', 2)).toBe(400)
+  // Each call is two events of its own, and the PreToolUse it raises is two more.
+  expect(stat(text, 'events/s', 2)).toBe(800)
   expect(stat(text, 'redraws/s', 3)).toBe(0)
 })
 
@@ -392,10 +467,16 @@ test('/session-viz reset clears the pane back to empty and stops a running demo;
   await advanceTo(clock, 22_000)
   const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
   // A Shell call is named by its command, so `git status` is listed as `git`.
-  const rows = (await after.findAll({ type: 'Text' })).map(one => one.text)
+  const all = (await after.findAll({ type: 'Text' })).map(one => one.text)
+  // The Hooks lists come after the call table; the call's own PreToolUse is in them.
+  expect(all).toContain('Hook events')
+  expect(all).toContain('PreToolUse')
+  const rows = all.slice(0, 12)
   // The header, then that one call alone: nothing from before the reset.
-  expect(rows).toHaveLength(12)
-  expect(rows.slice(7)).toEqual(['Shell', 'git', 'main', '0 ms', 'ok'])
+  // The time is the mocked clock plus a little real time, so it may read a ms or two.
+  expect(rows.slice(7, 10)).toEqual(['Shell', 'git', 'main'])
+  expect(rows[10]).toMatch(/^\d ms$/)
+  expect(rows[11]).toBe('ok')
   // A quick call's time and its ok are both green.
   const cells = await after.findAll({ type: 'Text' })
   expect(cells[10]?.props.color).toBe(OK_COLOR)

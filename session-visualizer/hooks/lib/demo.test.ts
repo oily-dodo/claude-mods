@@ -71,3 +71,9 @@ test('demo labels go through the same sanitizer as real Activities', () => {
   expect(web.activity.label).toBe('docs.example.com')
   expect(web.activity.hover.includes('?')).toBe(false)
 })
+
+test('the burst plays timed hook runs for the lists, one of them timed out', () => {
+  const runs = script('burst', 'r').flatMap(step => (step.kind === 'hook' ? [step.run] : []))
+  expect(runs.length >= 5).toBe(true)
+  expect(runs.some(run => run.outcome === 'timeout' && run.ms >= (run.limitMs ?? Infinity))).toBe(true)
+})

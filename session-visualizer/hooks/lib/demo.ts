@@ -1,6 +1,7 @@
 import type { Activity } from './activity'
 import { labelFor } from './labels'
 import type { Result } from './model'
+import type { HookRun } from './hooktiming'
 import type { Lane } from './types'
 
 // Scripted, made-up Activities for `/session-viz demo`. The same scripts are the input
@@ -12,6 +13,7 @@ export type Step = { at: number } & (
   | { kind: 'end'; id: string; result: Result }
   | { kind: 'spawn'; hub: string; parent: string; type: string }
   | { kind: 'endHub'; hub: string }
+  | { kind: 'hook'; run: Omit<HookRun, 'id' | 'at'> }
 )
 
 export const SCENARIOS = {
@@ -72,27 +74,36 @@ function builder(run: string) {
   const endHub = (at: number, hub: string): void => {
     steps.push({ at, kind: 'endHub', hub: `${run}-${hub}` })
   }
+  // A hook event's run: its Node on the Hooks Lane, and the timed run for the lists.
+  const hookRun = (at: number, ms: number, event: string, forWhat: string, limitMs: number | null): void => {
+    const timedOut = limitMs !== null && ms >= limitMs
+    act(at, ms, 'Hooks', event, { result: timedOut ? 'error' : 'ok' })
+    steps.push({
+      at: at + ms,
+      kind: 'hook',
+      run: { event, forWhat, ms, limitMs, outcome: timedOut ? 'timeout' : 'ok' },
+    })
+  }
   // Stable order: by time, and in the order written when times tie.
   const done = (): Step[] =>
     steps.map((step, i) => ({ step, i })).sort((a, b) => a.step.at - b.step.at || a.i - b.i).map(({ step }) => step)
 
-  return { act, spawn, endHub, done }
+  return { act, hookRun, spawn, endHub, done }
 }
 
 function burst(run: string): Step[] {
-  const { act, spawn, endHub, done } = builder(run)
+  const { act, hookRun, spawn, endHub, done } = builder(run)
 
   act(0, 2_500, 'Model', 'claude-opus-5-5')
-  act(300, 120, 'Hooks', 'UserPromptSubmit')
+  hookRun(300, 120, 'UserPromptSubmit', 'turn', 60_000)
   act(600, 300, 'Skills', 'tdd')
   act(900, 200, 'Files', '/repo/hooks/register.tsx')
   act(1_000, 150, 'Files', '/repo/hooks/lib/model.ts')
   act(1_100, 150, 'Files', '/repo/hooks/lib/layout.ts')
   // A settings hook that runs into its 5 s timeout.
-  act(1_300, 5_000, 'Hooks', 'PreToolUse', {
-    result: 'error',
-    hover: 'PreToolUse (timed out after 5 s, demo)',
-  })
+  hookRun(1_300, 5_000, 'PreToolUse', 'Bash', 5_000)
+  hookRun(2_200, 420, 'PreToolUse', 'Read', 5_000)
+  hookRun(3_000, 2_600, 'PreToolUse', 'Bash', 5_000)
   act(1_400, 1_200, 'Permissions', 'Bash')
   act(2_700, 300, 'Shell', 'git status')
   // A failure: its return Pulse is red.
@@ -115,7 +126,8 @@ function burst(run: string): Step[] {
   act(9_600, 200, 'Files', '/repo/notes.md', { hub: 'a1' })
   endHub(10_500, 'a1')
 
-  act(11_200, 150, 'Hooks', 'PostToolUse')
+  hookRun(11_200, 150, 'PostToolUse', 'Bash', 30_000)
+  hookRun(11_400, 1_900, 'Stop', 'turn', 60_000)
   act(11_500, 1_500, 'Model', 'claude-opus-5-5')
 
   return done()

@@ -484,7 +484,7 @@ test('new drawings stack over the rest drawing (at most three) and settle to it 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await viz($, 'demo rate')
   // The pane is opened on the colour every drawing is filled with.
-  expect(opens[0]).toEqual(expect.objectContaining({ backgroundColor: '#251a14' }))
+  expect(opens[0]).toEqual(expect.objectContaining({ backgroundColor: 'transparent' }))
 
   // Mid-stream several drawings are stacked, each one opaque.
   await clock.advance(3_000)

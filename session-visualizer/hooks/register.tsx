@@ -740,7 +740,7 @@ const took = (ms: number | null): string =>
   ms === null ? '…' : ms < 1_000 ? `${Math.round(ms)} ms` : `${(ms / 1_000).toFixed(1)} s`
 
 const openPane = ($: Host) =>
-  $.ui.open({ id: PANE, title: TITLE, backgroundColor: COLORS.background })
+  $.ui.open({ id: PANE, title: TITLE, backgroundColor: 'transparent' })
 
 function opened($: Host): void {
   isOpen = true

@@ -1100,10 +1100,9 @@ export function buildSvg(
           box,
         )) +
     defs(palette, frame.some(pulse => pulse.failed), options.fadeInMs) +
-    // Far past the view, so it is still covered while the view zooms.
-    (zoom === null
-      ? `<rect x="${n(left)}" y="${n(minY - MARGIN)}" width="${n(width)}" height="${n(height)}" class="bg"/>`
-      : `<rect x="-1e5" y="-1e5" width="2e5" height="2e5" class="bg"/>`) +
+    // No backdrop rect: the pane's own background shows through, so the drawing
+    // fits whatever theme (or none) the app is using. `--bg` is still the halo
+    // behind names and the outline of spheres.
     // A subagent's Hub is tied to its parent's by a Strand on the floor,
     // which fades with it.
     drawn.hubs

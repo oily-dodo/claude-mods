@@ -120,9 +120,12 @@ export const VIEW = {
   // An idle Node dims to this opacity at the least, so it stays a solid ball.
   minOpacity: 0.55,
   // The outer ring, where the Lane badges sit: this many Hub radii past the
-  // farthest Node, and never nearer the Hub than `ringMin` Hub radii.
+  // farthest Node, and never nearer the Hub than `ringMin` Hub radii. The
+  // minimum is generous on purpose: the plate starts at its full width and
+  // holds the first few rows of Nodes, so the view does not zoom out again and
+  // again as they arrive (it only grows once they outrun it).
   ringGap: 1.6,
-  ringMin: 4.2,
+  ringMin: 7,
   // Rings drawn on the floor are traced through this many points, so they
   // follow the same perspective as everything standing on it.
   ringPoints: 48,
@@ -284,7 +287,7 @@ export function ringRadius(hub: PlacedHub): number {
     ),
   )
   const off = Math.hypot(hub.x - centre.x, hub.y - centre.y)
-  return Math.max(hub.r * VIEW.ringMin, off + hub.r * VIEW.ringMin * 0.5, farthest + hub.r * VIEW.ringGap)
+  return Math.max(hub.r * VIEW.ringMin, off + hub.r * VIEW.ringMin * 0.5, farthest + hub.r * VIEW.ringGap, hub.ringHold ?? 0)
 }
 
 // A ring of `radius` around the ring's centre, on the floor, as drawn: traced
@@ -309,6 +312,12 @@ export function anchorOf(hub: PlacedHub, lane: PlacedLane, radius = ringRadius(h
   const toward = ox * way.x + oy * way.y
   const out = -toward + Math.sqrt(Math.max(0, toward * toward - (ox * ox + oy * oy) + radius * radius))
   return { x: hub.x + way.x * out, y: hub.y + way.y * out }
+}
+
+// The ring's left and right edge as drawn.
+function ringSpan(hub: PlacedHub, radius: number): { minX: number; maxX: number } {
+  const xs = floorRing(hub, radius).map(point => point.x)
+  return { minX: Math.min(...xs), maxX: Math.max(...xs) }
 }
 
 const badgeFont = (hub: PlacedHub, scale: number): number => hub.r * 0.3 * scale
@@ -343,10 +352,17 @@ function badgeOf(hub: PlacedHub, lane: PlacedLane, radius: number) {
   const size = badgeFont(hub, at.scale)
   const width = lane.lane.length * size * BADGE_CHAR + size * 1.6
   const height = size * 1.9
+  // A badge never reaches past the ring's left or right edge, so the view can
+  // be the ring's width and the ring still fill the pane: one that would is
+  // slid in until its outer end meets the ring.
+  const span = ringSpan(hub, radius)
+  const middle = (span.minX + span.maxX) / 2
+  const reach = Math.max(0, (span.maxX - span.minX) / 2 - width / 2)
+  const slid = { ...at, x: middle + Math.max(-reach, Math.min(reach, at.x - middle)) }
   return {
-    at,
+    at: slid,
     size,
-    box: { x1: at.x - width / 2, x2: at.x + width / 2, y1: at.y - height / 2, y2: at.y + height / 2 },
+    box: { x1: slid.x - width / 2, x2: slid.x + width / 2, y1: slid.y - height / 2, y2: slid.y + height / 2 },
   }
 }
 
@@ -387,7 +403,15 @@ export function agentRow(hub: PlacedHub): { x: number; y: number; width: number;
   const badge = badgeOf(hub, lane, ringRadius(hub))
   const size = badge.size * 0.95
   const height = size * 1.9
-  return { x: badge.at.x, y: badge.box.y2 + size * 2.4 + height / 2, width: size * AGENT_ROW_LABELS, height, size, badge: badge.box }
+  // The row stays within the ring's left and right edge, like the badges, so
+  // it never makes the view wider than the ring (the ring is the drawing's
+  // width, and fills the pane).
+  const span = ringSpan(hub, ringRadius(hub))
+  const width = Math.min(size * AGENT_ROW_LABELS, span.maxX - span.minX)
+  const reach = (span.maxX - span.minX) / 2 - width / 2
+  const middle = (span.minX + span.maxX) / 2
+  const x = middle + Math.max(-reach, Math.min(reach, badge.at.x - middle))
+  return { x, y: badge.box.y2 + size * 2.4 + height / 2, width, height, size, badge: badge.box }
 }
 
 // The labels as placed, left to right, centred under the badge; those past the
@@ -470,6 +494,9 @@ export function viewBounds(drawn: Layout): Bounds {
     for (const lane of hub.lanes) {
       const badge = badgeOf(hub, lane, radius).box
       include((badge.x1 + badge.x2) / 2, (badge.y1 + badge.y2) / 2, (badge.x2 - badge.x1) / 2, (badge.y2 - badge.y1) / 2)
+      // A Hub with a held ring has its Nodes fitted inside it, so the view is
+      // the ring and its badges alone: the same for one Node or fifty.
+      if (hub.ringHold !== undefined) continue
       for (const node of lane.nodes) {
         const at = place(node, node.r * VIEW.nodeLift)
         const r = node.r * VIEW.largest * at.scale
@@ -557,6 +584,8 @@ function defs(palette: typeof PALETTE, hasFailed: boolean, fadeInMs = 0): string
     sphere('sH', 'var(--hubL)', 'var(--hub)', 'var(--hubD)') +
     // One sphere per Lane, `s0` to `s8` in LANES order.
     LANES.map((_, i) => sphere(`s${i}`, `var(--l${i}a)`, `var(--l${i})`, `var(--l${i}z)`)).join('') +
+    // The light and shade of a sphere alone, laid over a flat colour (a tinted Node).
+    `<radialGradient id="sL" cx=".35" cy=".3" r=".75">${stop('0', '#fff', '.7')}${stop('.45', '#fff', '0')}${stop('1', '#000', '.45')}</radialGradient>` +
     `<radialGradient id="sG">${stop('0', 'var(--glow)', '.8')}${stop('1', 'var(--glow)', '0')}</radialGradient>` +
     // The floor disc: lit in the middle, fading to nothing at the rim.
     `<radialGradient id="sD">${stop('0', 'var(--floor)', '.7')}${stop('1', 'var(--floor)', '.08')}</radialGradient>` +
@@ -769,6 +798,9 @@ function drawNode(
   return (
     `<g class="n${isNamed ? ' h' : ''}"${shown}><title>${esc(hoverText(node))}</title>${glow}` +
     `<circle cx="${whole(at.x)}" cy="${whole(at.y)}" r="${n(r)}" fill-opacity="${n(opacity)}"${circleStyle === '' ? '' : ` style="${circleStyle}"`}/>` +
+    // A tint is a flat colour, which would leave the Node a disc: the sphere's
+    // light and shade go over it.
+    (tint === '' ? '' : `<circle cx="${whole(at.x)}" cy="${whole(at.y)}" r="${n(r)}" fill="url(#sL)" fill-opacity="${n(opacity)}"/>`) +
     `<text x="${whole(at.x)}" y="${whole(at.y + r + font)}">${esc(clip(node.label, LABEL_CHARS))}</text></g>`
   )
 }
@@ -963,7 +995,9 @@ export const unionBounds = (a: Bounds, b: Bounds): Bounds => ({
 // plate would zoom in and out as things arrive).
 function frameBox(drawn: Layout, fillOption?: number, hold?: Bounds) {
   const { minX, minY, maxX, maxY } = hold === undefined ? viewBounds(drawn) : unionBounds(viewBounds(drawn), hold)
-  const drawnWidth = maxX - minX + 2 * MARGIN
+  // No margin at the sides: the ring is the edge of the drawing, and with
+  // `fill` it spans that share of the pane.
+  const drawnWidth = maxX - minX
   const fill = fillOption === undefined ? 1 : Math.min(1, Math.max(0.05, fillOption))
   const width = drawnWidth / fill
   const height = maxY - minY + 2 * MARGIN
@@ -1040,6 +1074,9 @@ export function buildSvg(
     // A box the view keeps around the drawing (see `frameBox`); the drawing's
     // Pulse layers must be given the same one to line up.
     hold?: Bounds
+    // The session's token total, in the view's top left corner: `text` is
+    // always shown, `hover` is its tooltip.
+    tokens?: { text: string; hover: string }
   } = {},
 ): Svg {
   const animate = options.motion?.animate ?? inPlace
@@ -1085,6 +1122,11 @@ export function buildSvg(
       .join('') +
     drawn.hubs.map(hub => drawHub(hub, palette, lit, animate, options.reveals)).join('') +
     drawn.hubs.map(hub => drawAgents(hub, options.agents ?? [])).join('') +
+    // Anchored to the view's own edge, so it stays in the corner as the view grows.
+    (options.tokens === undefined
+      ? ''
+      : `<g class="tk"><title>${esc(options.tokens.hover)}</title>` +
+        `<text x="${n(left + 8)}" y="${n(minY - MARGIN + 15)}" font-size="11" fill="var(--text)" opacity=".8">${esc(options.tokens.text)}</text></g>`) +
     `<g fill="url(#sP)">${frame.map(pulse => drawPulse(pulse, hubs)).join('')}</g>` +
     '</svg>'
 

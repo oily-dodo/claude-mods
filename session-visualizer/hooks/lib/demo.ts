@@ -14,6 +14,8 @@ export type Step = { at: number } & (
   | { kind: 'spawn'; hub: string; parent: string; type: string }
   | { kind: 'endHub'; hub: string }
   | { kind: 'hook'; run: Omit<HookRun, 'id' | 'at'> }
+  // A model request's tokens, once it has answered (`id` is its Activity).
+  | { kind: 'usage'; id: string; model: string; ms: number; input: number; output: number; cacheRead: number; cacheWrite: number }
 )
 
 export const SCENARIOS = {
@@ -34,7 +36,9 @@ export const isScenario = (name: string): name is Scenario =>
 
 // Builds steps for one run. `run` prefixes every id, so two runs never share
 // an Activity or a Hub.
-function builder(run: string) {
+// `withTokens`: each model request also reports made-up tokens (the burst tour
+// shows the token total; the stress scripts leave it out and keep their counts).
+function builder(run: string, withTokens = false) {
   const steps: Step[] = []
   let count = 0
 
@@ -61,6 +65,20 @@ function builder(run: string) {
       },
     })
     steps.push({ at: at + ms, kind: 'end', id, result: options.result ?? 'ok' })
+    // A model request reports tokens too: made-up, but the same every run.
+    if (withTokens && lane === 'Model') {
+      steps.push({
+        at: at + ms,
+        kind: 'usage',
+        id,
+        model: raw,
+        ms,
+        input: 2_400 + count * 310,
+        output: 700 + count * 95,
+        cacheRead: 38_000 + count * 8_500,
+        cacheWrite: 1_100 + count * 120,
+      })
+    }
   }
   const spawn = (at: number, hub: string, parent: string, type: string): void => {
     steps.push({
@@ -92,7 +110,7 @@ function builder(run: string) {
 }
 
 function burst(run: string): Step[] {
-  const { act, hookRun, spawn, endHub, done } = builder(run)
+  const { act, hookRun, spawn, endHub, done } = builder(run, true)
 
   act(0, 2_500, 'Model', 'claude-opus-5-5')
   hookRun(300, 120, 'UserPromptSubmit', 'turn', 60_000)

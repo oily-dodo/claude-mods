@@ -31,6 +31,9 @@ export type PlacedHub = Omit<HubView, 'lanes'> &
     // The centre of the outer ring, when the Hub has slid off it to make room
     // on its busy side (see pivot.ts). Left out, the ring is centred on the Hub.
     ring?: Point
+    // The outer ring's radius is never less than this: held by the wiring so
+    // the ring only ever grows (in steps), and the view zooms out rarely.
+    ringHold?: number
   }
 
 // A Hub always comes before the subagents below it. The main Hub is at the
@@ -66,7 +69,7 @@ export const GEOMETRY = {
   // badges on it: about this many Hub radii, and never less than `ringReach`
   // Hub radii from its centre (svg.ts's `ringGap` and `ringMin`, plus a badge).
   ringRoom: 2.2,
-  ringReach: 4.8,
+  ringReach: 7.6,
   // Scatter: each Node is pushed out along its Lane by up to this many
   // pitches past its row, and sideways by up to half `scatterAcross` of a
   // pitch either way, by its key, so Nodes do not line up. 0 keeps the rows.
@@ -271,6 +274,24 @@ export function shift(hub: PlacedHub, dx: number, dy: number): PlacedHub {
       mergedAt: lane.mergedAt ? move(lane.mergedAt) : null,
       end: move(lane.end),
       labelAt: move(lane.labelAt),
+    })),
+  }
+}
+
+// A Hub and everything on its Lanes, scaled by `k` about `about`: the Hub, its
+// Nodes and its Strands all come nearer `about` and shrink, nothing else moves.
+export function scaleAbout(hub: PlacedHub, k: number, about: Point): PlacedHub {
+  const at = <T extends Point>(one: T): T => ({ ...one, x: about.x + (one.x - about.x) * k, y: about.y + (one.y - about.y) * k })
+  const sized = <T extends Point & { r: number }>(one: T): T => ({ ...at(one), r: one.r * k })
+
+  return {
+    ...sized(hub),
+    lanes: hub.lanes.map(lane => ({
+      ...lane,
+      nodes: lane.nodes.map(sized),
+      mergedAt: lane.mergedAt ? sized(lane.mergedAt) : null,
+      end: at(lane.end),
+      labelAt: at(lane.labelAt),
     })),
   }
 }

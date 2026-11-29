@@ -273,9 +273,10 @@ export function record(model: Model, activity: Activity, now: number): Model {
     },
     agents: touchAgent(model.agents, activity.agentId, 1, now),
     // A hook's run is not a call: it has the Hooks lists, so it does not crowd
-    // the table (every tool call raises at least one).
+    // the table (every tool call raises at least one). Nor is a permission
+    // verdict, one of which comes with every call.
     log:
-      activity.lane === 'Hooks'
+      activity.lane === 'Hooks' || activity.lane === 'Permissions'
         ? model.log
         : [entry, ...model.log.filter(one => one.id !== activity.id)].slice(0, DEFAULTS.logRows),
   })

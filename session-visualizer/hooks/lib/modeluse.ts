@@ -3,6 +3,8 @@
 // `await next(e)` on a `turn.step` and hands the response's `usage` here.
 // Nothing in this file touches the engine.
 
+import { tokenText } from './table'
+
 export type Usage = {
   // Uncached input tokens.
   input: number
@@ -137,4 +139,14 @@ export function hoverForTotals(book: ModelBook): string {
     `cache read ${cacheRead}, cache write ${cacheWrite}`,
     `cache ${percent(cacheShare(book.totals))}`,
   ].join('; ')
+}
+
+// The token total as one line for the corner of the drawing, for example
+// `Tokens in 1.2M · out 84k · cache 91%`; null until a request has reported tokens.
+export function totalsLine(book: ModelBook): string | null {
+  const { input, output, cacheRead, cacheWrite } = book.totals
+  if (input + output + cacheRead + cacheWrite === 0) return null
+  const share = cacheShare(book.totals)
+
+  return `Tokens in ${tokenText(input)} · out ${tokenText(output)}${share === null ? '' : ` · cache ${Math.round(share * 100)}%`}`
 }

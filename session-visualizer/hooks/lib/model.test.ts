@@ -23,6 +23,13 @@ const modelCall = (id = 'm1'): Activity => ({
   hover: 'claude-opus-5-5',
 })
 
+test('a permission verdict touches its Node but never takes a row of the call table', () => {
+  const model = record(createModel(), { ...modelCall('p1'), lane: 'Permissions', key: 'Bash', label: 'Bash' }, 1000)
+  const view = snapshot(model, 1000)
+  expect(view.log).toEqual([])
+  expect(view.hubs[0]?.lanes.find(lane => lane.lane === 'Permissions')?.nodes).toMatchObject([{ key: 'Bash', count: 1 }])
+})
+
 test('a table row starts with no tokens, and a call that has none keeps it so', () => {
   const model = record(record(createModel(), read(), 1000), modelCall(), 1100)
   for (const row of snapshot(model, 1100).log) {

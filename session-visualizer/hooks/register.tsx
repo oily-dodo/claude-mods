@@ -6,7 +6,7 @@ import { toActivity } from './lib/activity'
 import type { ToolCall } from './lib/activity'
 import { SCENARIOS, isScenario, lengthOf, script } from './lib/demo'
 import type { Scenario, Step } from './lib/demo'
-import { GEOMETRY, layout } from './lib/layout'
+import { GEOMETRY, layout, scaleAbout } from './lib/layout'
 import {
   createMeter,
   noteEvent,
@@ -22,6 +22,7 @@ import {
   finish,
   record,
   setHover,
+  setTokens,
   snapshot,
   spawnAgent,
   sweep,
@@ -36,7 +37,7 @@ import { createMotion } from './lib/tween'
 import type { MotionTuning, Tween } from './lib/tween'
 import { PULSE, createPulses, play, request } from './lib/pulses'
 import type { PulseState } from './lib/pulses'
-import { PALETTE, SVG_LIMIT, buildPulseSvg, buildSvg, unionBounds, viewBounds } from './lib/svg'
+import { PALETTE, SVG_LIMIT, VIEW, buildPulseSvg, buildSvg, ringCentre, ringRadius, unionBounds, viewBounds } from './lib/svg'
 import type { Reveal } from './lib/svg'
 import { ERROR_COLOR, OK_COLOR, heatColor, tookColor } from './lib/table'
 import {
@@ -51,9 +52,9 @@ import {
   worstRows,
 } from './lib/hooktiming'
 import type { HookBook, HookRun, Limits } from './lib/hooktiming'
-import { createModelBook } from './lib/modeluse'
+import { createModelBook, hoverForModel, hoverForTotals, noteStep, totalsLine, usageFrom } from './lib/modeluse'
 import type { ModelBook } from './lib/modeluse'
-import { createPermBook } from './lib/permissions'
+import { createPermBook, hoverForTool, notePermission, permKey, verdictFrom } from './lib/permissions'
 import type { PermBook } from './lib/permissions'
 
 // The wiring of the Viz. Every tunable lives here; the logic it calls is pure
@@ -174,8 +175,13 @@ const TIMING = {
   pulseLayers: 16,
   // The view only grows while things arrive, so the plate never zooms in and
   // out frame by frame; once it has not had to grow for this long, it closes
-  // in on the drawing again (one smooth zoom).
-  viewRelaxMs: 8_000,
+  // in on the drawing again (one smooth zoom). Never, for now: the plate holds
+  // its size until /session-viz reset rather than zooming in after a quiet spell.
+  viewRelaxMs: Number.POSITIVE_INFINITY,
+  // Room added around the view whenever it is made or has to grow, as a share
+  // of its size, so the small wobbles (a Hub sliding, a name near the edge)
+  // fall inside it and only a real change in size zooms the drawing.
+  viewPad: 0,
 }
 
 // ---- State ------------------------------------------------------------------
@@ -230,6 +236,7 @@ type Applied =
   | Omit<Extract<Step, { kind: 'spawn' }>, 'at'>
   | Omit<Extract<Step, { kind: 'endHub' }>, 'at'>
   | Omit<Extract<Step, { kind: 'hook' }>, 'at'>
+  | Omit<Extract<Step, { kind: 'usage' }>, 'at'>
 
 // The working copy. `$.state` holds the saved copy, written by `flush`, which
 // is what a reload of this module starts from.
@@ -249,6 +256,8 @@ let modelBook: ModelBook = createModelBook()
 let permBook: PermBook = createPermBook()
 let limits: Limits = {}
 let hookSeq = 0
+let stepSeq = 0
+let permSeq = 0
 // When the rest drawing was last replaced (see `settle`).
 let restSince = -Infinity
 
@@ -286,6 +295,22 @@ let lastError: string | null = null
 let pivots = new Map<string, Point>()
 let fans = new Map<string, number[]>()
 let tweens = new Map<string, Tween>()
+// Whether the two Hooks lists (the slowest runs, the events) show under the
+// call table. Off by default: the call table is always shown. A module
+// variable, so a reload starts hidden again. Hooks are still timed either way.
+let showHookLists = false
+// Each Hub's outer ring is a fixed size (its minimum), and what is inside is
+// scaled to fit it: Nodes come nearer the Hub and shrink as more arrive, and
+// the ring, so the plate, never changes size.
+function fitRings(drawnHubs: ReturnType<typeof layout>['hubs']): ReturnType<typeof layout>['hubs'] {
+  return drawnHubs.map(hub => {
+    const fixed = hub.r * VIEW.ringMin
+    const need = ringRadius(hub)
+    const fitted = need > fixed ? scaleAbout(hub, fixed / need, ringCentre(hub)) : hub
+
+    return { ...fitted, ringHold: fixed }
+  })
+}
 // The view box held around the drawing, and when it last had to grow.
 let held: { bounds: Bounds; grewAt: number } | null = null
 
@@ -294,12 +319,19 @@ const sameBounds = (a: Bounds, b: Bounds): boolean =>
 
 // The view for this frame: the held box, grown to take in the drawing, or
 // closed in on it once it has not grown for `viewRelaxMs`.
+const padded = (box: Bounds, share: number): Bounds => {
+  const x = (box.maxX - box.minX) * share
+  const y = (box.maxY - box.minY) * share
+
+  return { minX: box.minX - x, minY: box.minY - y, maxX: box.maxX + x, maxY: box.maxY + y }
+}
+
 function holdView(tight: Bounds, at: number): Bounds {
   if (held === null) {
-    held = { bounds: tight, grewAt: at }
+    held = { bounds: padded(tight, TIMING.viewPad), grewAt: at }
   } else {
     const grown = unionBounds(held.bounds, tight)
-    if (!sameBounds(grown, held.bounds)) held = { bounds: grown, grewAt: at }
+    if (!sameBounds(grown, held.bounds)) held = { bounds: padded(grown, TIMING.viewPad), grewAt: at }
     else if (at - held.grewAt >= TIMING.viewRelaxMs && !sameBounds(tight, held.bounds)) held = { bounds: tight, grewAt: at }
   }
 
@@ -406,6 +438,13 @@ function ingest($: Host, change: Applied, at: number): void {
       case 'hook':
         noteHook({ ...change.run, id: `hook-${++hookSeq}`, at })
         break
+      case 'usage': {
+        const used = { input: change.input, output: change.output, cacheRead: change.cacheRead, cacheWrite: change.cacheWrite, model: change.model }
+        modelBook = noteStep(modelBook, { at, requested: change.model, ms: change.ms, usage: used })
+        model = setTokens(model, change.id, change.input, change.output)
+        model = setHover(model, 'Model', change.model, hoverForModel(change.model, modelBook))
+        break
+      }
     }
     noteEvent(meter, at)
   } finally {
@@ -477,10 +516,11 @@ async function flush($: Host): Promise<void> {
     if (frozen === null && model.hubs.length > 0) {
       const view = snapshot(model, at, hookHeat())
       log = view.log
-      hookWorst = worstRows(book)
-      hookEvents = eventRows(book)
+      hookWorst = showHookLists ? worstRows(book) : []
+      hookEvents = showHookLists ? eventRows(book) : []
       const laid = layout(view, spread(view.hubs))
-      const drawnLayout = applyPivot(laid, steer(laid.hubs))
+      const pivoted = applyPivot(laid, steer(laid.hubs))
+      const drawnLayout = { ...pivoted, hubs: fitRings(pivoted.hubs) }
       const hold = holdView(viewBounds(drawnLayout), at)
       // The Pulses that started now, in one new layer, drawn once. Each
       // outbound one's Node waits for it (see `reveals` below).
@@ -511,6 +551,8 @@ async function flush($: Host): Promise<void> {
         }
       }
 
+      const totalsText = totalsLine(modelBook)
+      const tokens = totalsText === null ? undefined : { text: totalsText, hover: hoverForTotals(modelBook) }
       const motion = createMotion(tweens, shownAt, MOTION)
       // The drawing holds no Pulses: they are in layers of their own (above),
       // so redrawing it never touches one in flight.
@@ -521,13 +563,14 @@ async function flush($: Host): Promise<void> {
         reveals,
         agents: view.agents,
         hold,
+        tokens,
       })
       // The slides cost room in the SVG: past the limit, the frame is drawn
       // without them, and the next starts from where things are.
       tweens = motion.tweens
       if (!built.ok) {
         tweens = new Map()
-        built = buildSvg(drawnLayout, [], COLORS, { fill: DRAWING.fill, fadeInMs: TIMING.fadeInMs, reveals, agents: view.agents, hold })
+        built = buildSvg(drawnLayout, [], COLORS, { fill: DRAWING.fill, fadeInMs: TIMING.fadeInMs, reveals, agents: view.agents, hold, tokens })
       }
       drawnNodes = new Set(
         drawnLayout.hubs.flatMap(hub => hub.lanes.flatMap(lane => lane.nodes.map(node => nodeKey(hub.id, node.key)))),
@@ -716,12 +759,33 @@ const DEMOS = Object.keys(SCENARIOS).join('|')
 const USAGE = [
   '/session-viz                  open or close the Viz (or resume a frozen one)',
   `/session-viz demo [${DEMOS}]  play made-up Activities (burst when none is named)`,
+  '/session-viz hooks [on|off]   show or hide the Hooks lists under the calls (hidden at first)',
   '/session-viz stats [reset]    the self-meter, or start it again',
   '/session-viz reset            clear the Viz back to an empty pane',
 ].join('\n')
 
 const ms = (value: number): string => `${value.toFixed(2)} ms`
 const count = (value: number): string => value.toLocaleString('en-US')
+
+// The self-meter's lines for model use and permission checks. A saved record
+// that cannot be read says so instead of failing the whole report.
+function usageLines(): string[] {
+  try {
+    const requests = Object.values(modelBook.models).reduce((n, one) => n + one.requests, 0)
+    const total = Object.values(permBook.tools).reduce(
+      (sum, one) => ({ allows: sum.allows + one.allows, asks: sum.asks + one.asks, denies: sum.denies + one.denies }),
+      { allows: 0, asks: 0, denies: 0 },
+    )
+
+    return [
+      `model requests: ${requests}`,
+      `tokens: in ${modelBook.totals.input}, out ${modelBook.totals.output}, cache read ${modelBook.totals.cacheRead}`,
+      `permission checks: ${total.allows + total.asks + total.denies} (${total.allows} allowed, ${total.asks} asked, ${total.denies} denied)`,
+    ]
+  } catch {
+    return ['model requests and permission checks: unreadable']
+  }
+}
 
 function stats(at: number): string {
   const slow = p95(meter)
@@ -738,6 +802,7 @@ function stats(at: number): string {
     `pane width: ${paneColumns === null ? 'not drawn yet' : `${paneColumns} columns, drawn ${Math.round(paneColumns * DRAWING.pxPerColumn)} px wide`}`,
     `Nodes shown: ${drawn.nodes}, merged: ${drawn.merged}, Hubs: ${drawn.hubs}`,
     `Pulses playing: ${drawn.playing}, dropped: ${pulses.dropped}`,
+    ...usageLines(),
     `saved state: ${count(saved)} characters, ${Object.keys(model.inFlight).length} Activities in flight`,
     `recording errors: ${recordingErrors}${lastError === null ? '' : ` (last: ${lastError})`}`,
     `frozen: ${frozen ?? 'no'}`,
@@ -820,6 +885,17 @@ async function command($: Host, args: string): Promise<string> {
 
   if (word === 'reset') return reset($)
 
+  if (word === 'hooks') {
+    if (arg !== '' && arg !== 'on' && arg !== 'off') return USAGE
+    showHookLists = arg === '' ? !showHookLists : arg === 'on'
+    // Redraw now, so the lists come or go without waiting for the next Activity.
+    if (isOpen) schedule($)
+
+    return showHookLists
+      ? 'The Hooks lists (slowest runs, events) are shown under the calls.'
+      : 'The Hooks lists are hidden. /session-viz hooks shows them again.'
+  }
+
   if (word === 'stats') {
     const at = await sync($)
     if (arg === 'reset') {
@@ -845,7 +921,7 @@ export const register: Register = on => {
       await $.command.register({
         name: 'session-viz',
         description: 'Open or close the Viz, play a demo, or show its self-meter',
-        argumentHint: '[demo [burst|rate|flood|nodes] | stats [reset] | reset]',
+        argumentHint: '[demo [burst|rate|flood|nodes] | hooks [on|off] | stats [reset] | reset]',
       })
     } catch (error) {
       noteError(error)
@@ -937,6 +1013,64 @@ export const register: Register = on => {
 
     return ran
   }).catch(($, e, next) => (next as unknown as (e: unknown) => Promise<never>)(e))
+
+  // Passive: a model request goes on exactly as it came, every chunk and the
+  // whole response handed back untouched. `yield*` passes the stream through,
+  // so this hook never holds a chunk. What the request cost is recorded once it
+  // is over, and a failure of ours is counted, never thrown.
+  on('turn.step', async function* ($, e, next) {
+    const id = `step-${++stepSeq}`
+    const requested = e.model
+    const startedAt = now()
+    const began = performance.now()
+    try {
+      ingest($, { kind: 'start', activity: { id, agentId: e.agentId ?? null, lane: 'Model', key: requested, label: requested, hover: requested } }, startedAt)
+    } catch (error) {
+      noteError(error)
+    }
+    let response: Awaited<ReturnType<typeof next>['result']> | undefined
+    try {
+      response = yield* next(e)
+
+      return response
+    } finally {
+      try {
+        const used = usageFrom(response?.usage)
+        modelBook = noteStep(modelBook, { at: startedAt, requested, ms: performance.now() - began, effort: e.effort, usage: used })
+        if (used !== null) model = setTokens(model, id, used.input, used.output)
+        model = setHover(model, 'Model', requested, hoverForModel(used?.model ?? requested, modelBook))
+        const failed = response === undefined || response.stopReason === null || response.stopReason === 'refusal'
+        ingest($, { kind: 'end', id, result: failed ? 'error' : 'ok' }, now())
+      } catch (error) {
+        noteError(error)
+      }
+    }
+  }).catch(async function* ($, e, next) {
+    return yield* next(e)
+  })
+
+  // Passive: the engine's verdict on a call (allow, ask or deny) is read after
+  // the fact and handed back as it came. Every check is counted, the ones the
+  // mode allows by itself too, so the lane shows how busy the checks are.
+  on('tool.check', async ($, e, next) => {
+    const ran = await next(e)
+    try {
+      const verdict = verdictFrom(ran)
+      if (verdict !== null) {
+        const key = permKey(e.tool)
+        const at = now()
+        const id = `perm-${++permSeq}`
+        permBook = notePermission(permBook, { tool: e.tool, at, ...verdict })
+        ingest($, { kind: 'start', activity: { id, agentId: e.agentId ?? null, lane: 'Permissions', key, label: key, hover: key } }, at)
+        model = setHover(model, 'Permissions', key, hoverForTool(key, permBook))
+        ingest($, { kind: 'end', id, result: verdict.decision === 'deny' ? 'error' : 'ok' }, now())
+      }
+    } catch (error) {
+      noteError(error)
+    }
+
+    return ran
+  }).catch(($, e, next) => next(e))
 
   // A subagent starts: its label (named by its type) appears under the Agents
   // badge. Passive, as above: the spawn goes on and comes back as it was.

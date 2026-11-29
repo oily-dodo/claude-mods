@@ -15,7 +15,14 @@ test('the burst touches every Lane, with a failure, a hook timeout and a nested 
   expect([...lanes].sort()).toEqual([...LANES].sort())
 
   const failed = ends(steps).filter(step => step.result === 'error')
-  expect(failed.length).toBe(2)
+  // A failed npm test and a denied permission check.
+  expect(failed.length).toBe(3)
+
+  // A tool the mode allows, one asked about and one denied; and three models.
+  const verdicts = steps.flatMap(step => (step.kind === 'verdict' ? [step.decision] : []))
+  expect(verdicts.sort()).toEqual(['allow', 'ask', 'deny'])
+  const models = new Set(starts(steps).filter(step => step.activity.lane === 'Model').map(step => step.activity.key))
+  expect(models.size).toBe(3)
 
   const hook = starts(steps).find(step => step.activity.key === 'PreToolUse')!
   const hookEnd = ends(steps).find(step => step.id === hook.activity.id)!

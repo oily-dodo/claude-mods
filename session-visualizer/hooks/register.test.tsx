@@ -239,6 +239,59 @@ test('the demo draws the session token total in the drawing, with its hover', as
   expect(svg).toContain('Tokens this session')
 })
 
+test('the demo shows an allowed, an asked and a denied tool, and three models', async ($, on) => {
+  const { clock } = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, 'demo')
+  await clock.advance(13_000)
+
+  const svg = await drawingSource($)
+  expect(svg).toContain('WebFetch: 0 allowed, 0 asked, 1 denied')
+  expect(svg).toContain('Write: 0 allowed, 1 asked, 0 denied')
+  expect(svg).toContain('Bash: 1 allowed, 0 asked, 0 denied')
+  // Denied is red (hue 0), asked amber (hue 54); an allowed tool is not tinted.
+  expect(svg).toContain('fill:hsl(0 65% 48%)')
+  expect(svg).toContain('fill:hsl(54 65% 48%)')
+  expect(svg).toContain('claude-sonnet-5-5')
+})
+
+test('a Model row in the call table shows its tokens under In and Out; other rows show dashes', async ($, on) => {
+  const { clock } = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, 'demo')
+  await clock.advance(12_500)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+  await ui.unmount()
+  expect(texts).toContain('In')
+  expect(texts).toContain('Out')
+  // A count such as 2.4k or 700 is listed for a model request, and a dash for the rest.
+  expect(texts.some(one => /^\d+(\.\d)?k$/.test(one))).toBe(true)
+  expect(texts).toContain('–')
+})
+
+test('a narrow pane drops the Agent, then the Time column, and cuts a long name instead of letting it push its neighbours', async ($, on) => {
+  const { clock } = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, 'demo')
+  await clock.advance(12_500)
+
+  const headers = async (columns: number): Promise<string[]> => {
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns }, surface: 'desktop' })
+    const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+    await ui.unmount()
+    return texts.slice(0, 8)
+  }
+  expect(await headers(80)).toEqual(['Time', 'Lane', 'Call', 'Agent', 'In', 'Out', 'Took', 'Result'])
+  // Narrower, the Agent column shrinks (its names are cut) before it goes.
+  expect(await headers(70)).toEqual(expect.arrayContaining(['Time', 'Lane', 'Call', 'Agent']))
+  // Narrower still it is gone and Time stays; then Time goes too.
+  expect(await headers(62)).not.toContain('Agent')
+  expect(await headers(62)).toContain('Time')
+  expect(await headers(50)).not.toContain('Time')
+})
+
 // ---- Model use and permission checks (Phase 4b) ----------------------------------
 
 const STEP_INPUT = { turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 3 } as const
@@ -373,7 +426,10 @@ test('a permission check passes through unchanged, allow or ask or deny, and fil
   await clock.advance(3_000)
 
   expect(got).toEqual([...verdicts])
-  expect(await drawingSource($)).toContain('Bash: 1 allowed, 1 asked, 1 denied')
+  const drawn = await drawingSource($)
+  expect(drawn).toContain('Bash: 1 allowed, 1 asked, 1 denied')
+  // A tool that was denied once is tinted red (hue 0).
+  expect(drawn).toContain('fill:hsl(0 65% 48%)')
   expect(stat(await viz($, 'stats'), 'permission checks')).toBe(3)
 })
 
@@ -654,16 +710,18 @@ test('/session-viz reset clears the pane back to empty and stops a running demo;
   // The Hooks lists come after the call table; the call's own PreToolUse is in them.
   expect(all).toContain('Hook events')
   expect(all).toContain('PreToolUse')
-  const rows = all.slice(0, 12)
+  const rows = all.slice(0, 16)
   // The header, then that one call alone: nothing from before the reset.
   // The time is the mocked clock plus a little real time, so it may read a ms or two.
-  expect(rows.slice(7, 10)).toEqual(['Shell', 'git', 'main'])
-  expect(rows[10]).toMatch(/^\d ms$/)
-  expect(rows[11]).toBe('ok')
+  expect(rows.slice(9, 12)).toEqual(['Shell', 'git', 'main'])
+  // A tool call has no tokens of its own: a dash under In and Out.
+  expect(rows.slice(12, 14)).toEqual(['–', '–'])
+  expect(rows[14]).toMatch(/^\d ms$/)
+  expect(rows[15]).toBe('ok')
   // A quick call's time and its ok are both green.
   const cells = await after.findAll({ type: 'Text' })
-  expect(cells[10]?.props.color).toBe(OK_COLOR)
-  expect(cells[11]?.props.color).toBe(OK_COLOR)
+  expect(cells[14]?.props.color).toBe(OK_COLOR)
+  expect(cells[15]?.props.color).toBe(OK_COLOR)
   await after.unmount()
 })
 

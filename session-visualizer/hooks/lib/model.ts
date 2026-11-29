@@ -121,7 +121,8 @@ export type NodeView = {
   lastDurationMs: number | null
   // 1 while running, then fading to DEFAULTS.floorBrightness as it sits idle.
   brightness: number
-  // A Hooks Node only: how near its event's last run came to its limit, 0 to 1.
+  // A Hooks Node: how near its event's last run came to its limit. A Permissions
+  // Node: 0.55 once a call was asked about, 1 once one was denied. 0 to 1.
   heat?: number | null
 }
 
@@ -449,7 +450,12 @@ function nameOf(type: string | null, id: string): string {
 
 // `hookHeat` is the closeness to its limit of each hook event's last run, by
 // event name; it tints the Nodes of the Hooks Lane.
-export function snapshot(model: Model, now: number, hookHeat: Readonly<Record<string, number>> = {}): Snapshot {
+export function snapshot(
+  model: Model,
+  now: number,
+  hookHeat: Readonly<Record<string, number>> = {},
+  permHeat: Readonly<Record<string, number>> = {},
+): Snapshot {
   return {
     hubs: model.hubs.map(hub => ({
       id: hub.id,
@@ -468,6 +474,7 @@ export function snapshot(model: Model, now: number, hookHeat: Readonly<Record<st
           lastDurationMs: node.lastDurationMs,
           brightness: brightnessOf(node, now),
           ...(lane === 'Hooks' && hookHeat[node.key] !== undefined ? { heat: hookHeat[node.key] } : {}),
+          ...(lane === 'Permissions' && permHeat[node.key] !== undefined ? { heat: permHeat[node.key] } : {}),
         })),
       })),
     })),

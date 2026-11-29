@@ -39,7 +39,7 @@ import { PULSE, createPulses, play, request } from './lib/pulses'
 import type { PulseState } from './lib/pulses'
 import { PALETTE, SVG_LIMIT, VIEW, buildPulseSvg, buildSvg, ringCentre, ringRadius, unionBounds, viewBounds } from './lib/svg'
 import type { Reveal } from './lib/svg'
-import { ERROR_COLOR, OK_COLOR, heatColor, tookColor } from './lib/table'
+import { ERROR_COLOR, OK_COLOR, heatColor, tokenText, tookColor } from './lib/table'
 import {
   createBook,
   eventRows,
@@ -54,7 +54,7 @@ import {
 import type { HookBook, HookRun, Limits } from './lib/hooktiming'
 import { createModelBook, hoverForModel, hoverForTotals, noteStep, totalsLine, usageFrom } from './lib/modeluse'
 import type { ModelBook } from './lib/modeluse'
-import { createPermBook, hoverForTool, notePermission, permKey, verdictFrom } from './lib/permissions'
+import { createPermBook, hoverForTool, notePermission, permKey, tintOf, verdictFrom } from './lib/permissions'
 import type { PermBook } from './lib/permissions'
 
 // The wiring of the Viz. Every tunable lives here; the logic it calls is pure
@@ -237,6 +237,7 @@ type Applied =
   | Omit<Extract<Step, { kind: 'endHub' }>, 'at'>
   | Omit<Extract<Step, { kind: 'hook' }>, 'at'>
   | Omit<Extract<Step, { kind: 'usage' }>, 'at'>
+  | Omit<Extract<Step, { kind: 'verdict' }>, 'at'>
 
 // The working copy. `$.state` holds the saved copy, written by `flush`, which
 // is what a reload of this module starts from.
@@ -379,6 +380,19 @@ function noteHook(run: HookRun): void {
   model = setHover(model, 'Hooks', run.event, hoverFor(run.event, book, limits))
 }
 
+// A tool's Node is tinted by the worst verdict it has seen: amber once a call
+// was asked about, red once one was denied; one only allowed keeps its colour.
+function permHeat(): Record<string, number> {
+  const heat: Record<string, number> = {}
+  for (const [key, stats] of Object.entries(permBook.tools)) {
+    const tint = tintOf(stats)
+    if (tint === 'deny') heat[key] = 1
+    else if (tint === 'ask') heat[key] = 0.55
+  }
+
+  return heat
+}
+
 // How near each event's last run came to its limit, by event.
 function hookHeat(): Record<string, number> {
   const heat: Record<string, number> = {}
@@ -438,6 +452,12 @@ function ingest($: Host, change: Applied, at: number): void {
       case 'hook':
         noteHook({ ...change.run, id: `hook-${++hookSeq}`, at })
         break
+      case 'verdict': {
+        const key = permKey(change.tool)
+        permBook = notePermission(permBook, { tool: change.tool, at, decision: change.decision, reason: change.reason, rule: change.rule })
+        model = setHover(model, 'Permissions', key, hoverForTool(key, permBook))
+        break
+      }
       case 'usage': {
         const used = { input: change.input, output: change.output, cacheRead: change.cacheRead, cacheWrite: change.cacheWrite, model: change.model }
         modelBook = noteStep(modelBook, { at, requested: change.model, ms: change.ms, usage: used })
@@ -514,7 +534,7 @@ async function flush($: Host): Promise<void> {
     // has a tiny view, and the first real one would zoom out from it, the Hub
     // filling the pane for a moment.
     if (frozen === null && model.hubs.length > 0) {
-      const view = snapshot(model, at, hookHeat())
+      const view = snapshot(model, at, hookHeat(), permHeat())
       log = view.log
       hookWorst = showHookLists ? worstRows(book) : []
       hookEvents = showHookLists ? eventRows(book) : []
@@ -682,11 +702,33 @@ function settle($: Host, after = TIMING.settleMs): void {
 
 // The columns of the call table: what each shows, and its width in cells (the
 // name takes what is left).
-const COLUMNS = { time: 9, lane: 12, agent: 17, took: 8, result: 8 }
+const COLUMNS = { time: 9, lane: 12, agent: 16, tokens: 6, took: 8, result: 8 }
 
 // The columns of the two Hooks lists (the event takes what is left).
 const HOOK_COLUMNS = { time: 9, forWhat: 12, took: 9, limit: 8, result: 10 }
 const EVENT_COLUMNS = { runs: 7, slowest: 10, average: 10, timeouts: 10 }
+
+// The call table's columns for a pane `columns` wide: the Call column takes
+// what the others leave (a flexible one would let a long name push its
+// neighbours out of line). As the pane narrows, Call shrinks first, down to
+// `CALL_MIN`; then the Agent column shrinks, down to `AGENT_MIN`, before it
+// goes; then Time goes. `agent` is the Agent column's width, 0 when it is gone.
+const CALL_MIN = 12
+const AGENT_MIN = 6
+function callColumns(columns: number): { time: boolean; agent: number; call: number } {
+  const base = columns - 1 - COLUMNS.lane - 2 * COLUMNS.tokens - COLUMNS.took - COLUMNS.result
+  const withTime = base - COLUMNS.time
+  const time = withTime >= CALL_MIN
+  const rest = time ? withTime : base
+  const wanted = time ? Math.min(COLUMNS.agent, rest - CALL_MIN) : 0
+  const agent = wanted >= AGENT_MIN ? wanted : 0
+
+  return { time, agent, call: Math.max(6, rest - agent) }
+}
+
+// A text cut to `chars` characters, with an ellipsis where it was cut.
+const cut = (text: string, chars: number): string =>
+  text.length <= chars ? text : `${text.slice(0, Math.max(1, chars - 1))}…`
 
 const two = (value: number): string => String(value).padStart(2, '0')
 // A call's start as the clock on the wall reads it.
@@ -1120,6 +1162,7 @@ export const register: Register = on => {
     // The desktop draws an SVG at the pixel size it is given, and without one
     // falls back to a 150 px tall box, so both sizes are named.
     const width = Math.max(100, Math.round(e.props.bodyColumns * DRAWING.pxPerColumn))
+    const table = callColumns(e.props.bodyColumns)
 
     return (
       <Box flexDirection="column">
@@ -1184,19 +1227,25 @@ export const register: Register = on => {
         {frame.log.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
             <Box flexDirection="row">
-              <Box width={COLUMNS.time}><Text dimColor bold>Time</Text></Box>
+              {table.time && <Box width={COLUMNS.time}><Text dimColor bold>Time</Text></Box>}
               <Box width={COLUMNS.lane}><Text dimColor bold>Lane</Text></Box>
-              <Box flexGrow={1} flexShrink={1}><Text dimColor bold>Call</Text></Box>
-              <Box width={COLUMNS.agent}><Text dimColor bold>Agent</Text></Box>
+              <Box width={table.call}><Text dimColor bold>Call</Text></Box>
+              {table.agent > 0 && <Box width={table.agent}><Text dimColor bold>{cut('Agent', table.agent - 1)}</Text></Box>}
+              <Box width={COLUMNS.tokens}><Text dimColor bold>In</Text></Box>
+              <Box width={COLUMNS.tokens}><Text dimColor bold>Out</Text></Box>
               <Box width={COLUMNS.took}><Text dimColor bold>Took</Text></Box>
               <Box width={COLUMNS.result}><Text dimColor bold>Result</Text></Box>
             </Box>
             {frame.log.map(row => (
               <Box key={`call-${row.id}`} flexDirection="row">
-                <Box width={COLUMNS.time}><Text dimColor>{clockTime(row.at)}</Text></Box>
+                {table.time && <Box width={COLUMNS.time}><Text dimColor>{clockTime(row.at)}</Text></Box>}
                 <Box width={COLUMNS.lane}><Text>{row.lane}</Text></Box>
-                <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end">{row.label}</Text></Box>
-                <Box width={COLUMNS.agent}><Text wrap="truncate-end" dimColor={row.agent === null}>{row.agent ?? 'main'}</Text></Box>
+                <Box width={table.call}><Text wrap="truncate-end">{cut(row.label, table.call - 1)}</Text></Box>
+                {table.agent > 0 && (
+                  <Box width={table.agent}><Text wrap="truncate-end" dimColor={row.agent === null}>{cut(row.agent ?? 'main', table.agent - 1)}</Text></Box>
+                )}
+                <Box width={COLUMNS.tokens}><Text dimColor>{tokenText(row.tokensIn)}</Text></Box>
+                <Box width={COLUMNS.tokens}><Text dimColor>{tokenText(row.tokensOut)}</Text></Box>
                 <Box width={COLUMNS.took}>
                   <Text color={row.durationMs === null ? undefined : tookColor(row.durationMs)} dimColor={row.durationMs === null}>
                     {took(row.durationMs)}

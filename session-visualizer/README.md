@@ -1,0 +1,112 @@
+# session-visualizer
+
+A Claude Code mod that draws a live, animated picture of everything a session
+does, in a pane beside the chat. Pulses ride strands from the session out to
+files, shell, web, hooks, models, permissions and more, so you can see what is
+happening and what is slow.
+
+## Install
+
+Needs Claude Code with the `claude` command on your PATH. If you have only the
+desktop app, install the command-line tool once; the desktop app does not add
+it by itself.
+
+In a Claude Code session, desktop app or terminal:
+
+```
+/plugin install session-visualizer --marketplace oily-dodo/claude-mods
+```
+
+Or from a shell:
+
+```bash
+claude plugin install session-visualizer --marketplace oily-dodo/claude-mods
+```
+
+Start a new session afterwards to see it.
+
+## Using it
+
+Type `/session-viz` to open the pane, and type it again to close it. Activity
+is collected whether or not the pane is open.
+
+| Command | What it does |
+| --- | --- |
+| `/session-viz` | Opens or closes the pane (and resumes a frozen one). |
+| `/session-viz demo [burst\|rate\|flood\|nodes]` | Plays made-up Activity so you can see it work. `burst` (the default) is a 13 s tour of every Lane. `rate` is 20 Activities a second for 30 s, `flood` is 500 in 2 s, and `nodes` is 200 distinct files in 4 s. |
+| `/session-viz hooks [on\|off]` | Shows or hides the two Hooks lists (the slowest runs, and one row per event) under the call table. They are hidden at first; with no argument it toggles. |
+| `/session-viz stats [reset]` | Prints the Viz's own meter: handler time, events and redraws a second, SVG size, Nodes, Pulses, model requests, tokens and permission checks, recording errors. `reset` starts the meter again. |
+| `/session-viz reset` | Clears the drawing, the call table and any demo back to an empty pane. Activity is collected again from then. |
+
+## What you see
+
+The main session is the Hub in the middle of a tilted floor. Around the outer
+ring sit nine Lanes: Model, Files, Shell, Web, Hooks, MCP, Agents, Skills and
+Permissions. Each thing the session touches is a Node on its Lane, bigger the
+more it is used. Every call sends a Pulse along its strand: blue going out,
+green coming back on success, red on an error or a block. Hover a Node for its
+name and details.
+
+Subagents appear as labels on strands from the Agents badge. They glow while
+they work and fade once they are done.
+
+Under the drawing:
+
+- **The call table:** the last 10 calls, with Time, Lane, Call, Agent, Took,
+  In, Out and Result. Took runs from green to red (green up to 500 ms, red at
+  5 s), and Result is green for ok and red for an error. In and Out are the
+  uncached input and output tokens of a model request. The table narrows as the
+  pane does, dropping Agent and then Time.
+- **The Hooks lists** (`/session-viz hooks on`): the five slowest hook runs
+  with their limits, and a row per hook event with runs, slowest, average and
+  timeouts. A run that reaches its timeout is shown in red.
+- **A token total** in the top-left corner of the drawing, with a hover.
+
+The Permissions Lane counts every permission call, including ones that were
+allowed without asking. A Permissions Node turns amber once any call to that
+tool was asked about, and red once one was denied.
+
+## Known open questions
+
+Not yet checked in a real session. `/session-viz stats` shows the numbers that
+answer them.
+
+- Whether the permission check fires for calls that are allowed
+  automatically. If not, the Permissions Lane undercounts allowed calls.
+- Whether the turn-step event fires for subagents and fallback requests. If
+  not, the token total is incomplete.
+- Whether the mod waiting on that event delays the model's reply stream.
+- Whether the model name in a response differs from the one requested. An alias
+  may come back as a dated name, which would show one model as two Nodes.
+- Whether the session cost carries tokens. The token hover shows no cost
+  estimate.
+
+Not built: the reason a permission was denied, and a cost estimate.
+
+## What it touches
+
+It only watches (see [ADR-0001](docs/adr/0001-observe-only-and-fail-open.md)).
+It reads the events the engine sends it: tool calls, permission checks, model
+turn steps (model name, timing and token counts), hook runs and subagent
+starts. It reads your `hooks` settings once a session to learn each hook's
+timeout. It never denies, rewrites or delays a call, and if recording fails the
+session carries on. It saves its own state with Claude Code, registers the
+`/session-viz` command and draws its own pane. It makes no network requests,
+writes no files and sends no prompts.
+
+## Tuning
+
+Everything lives in `hooks/register.tsx`:
+
+- **Timing:** `TIMING`, how often and how long the drawing settles and fades.
+- **Drawing size and speed:** `DRAWING` (pixels per pane column) and
+  `PULSE_SPEED`.
+- **Limits:** `BUDGET`, the redraws, characters and Nodes the drawing may use.
+
+The look (the tilt, the ring and the colours for dark and light) is in
+`hooks/lib/svg.ts`: `VIEW` and `PALETTE`. How the drawing is built, and why, is
+in [ADR-0002](docs/adr/0002-how-the-viz-is-drawn.md).
+
+## License
+
+[MIT](LICENSE)

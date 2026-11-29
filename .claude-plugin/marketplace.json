@@ -19,6 +19,11 @@
       "name": "repo-branch-band",
       "source": "./repo-branch-band",
       "description": "Shows the local folder, remote repository and branch in a quiet line above the prompt box"
+    },
+    {
+      "name": "session-visualizer",
+      "source": "./session-visualizer",
+      "description": "A live, animated picture of everything a session does: pulses ride strands to files, shell, web, hooks, models and more"
     }
   ]
 }

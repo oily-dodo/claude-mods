@@ -554,10 +554,16 @@ test('every drawing paints one opaque backdrop in the page canvas colour, before
   expect(scene).not.toMatch(/<rect [^>]*class="pn"[^>]*fill=/)
   expect(scene.indexOf('class="pn"')).toBeLessThan(scene.indexOf('<circle'))
 
-  // The class fills with the system canvas colour, which follows the app's
-  // light or dark mode and is the pane's own colour with no theme. A palette
-  // colour here is the brown or cream block that never matches the pane.
-  expect(themeStyle()).toContain('.pn{fill:Canvas}')
+  // The class fills with the palette's background, which follows the app's
+  // light or dark mode. It is a muted colour, never the pure white or black of
+  // the system canvas (a hard block on a themed pane), and the light one is
+  // the lighter.
+  expect(themeStyle()).toContain('.pn{fill:var(--bg)}')
+  const channels = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
+  for (const palette of [PALETTE, LIGHT_PALETTE]) {
+    for (const channel of channels(palette.background)) expect(channel > 0x20 && channel < 0xf6).toBe(true)
+  }
+  expect(channels(LIGHT_PALETTE.background)[0]).toBeGreaterThan(channels(PALETTE.background)[0] as number)
 
   // Pulses ride in transparent layers over the drawings: no backdrop there.
   const layer = buildPulseSvg(drawn, pulses.slice(0, 1), PALETTE, { fill: 0.95 })

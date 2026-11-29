@@ -553,7 +553,7 @@ function themeVars(palette: typeof PALETTE): string {
 // `fade`).
 export function themeStyle(dark: typeof PALETTE = PALETTE, light: typeof PALETTE = LIGHT_PALETTE): string {
   const classes =
-    '.bg{fill:var(--bg)}.st{stroke:var(--strand)}.th{stroke:var(--thread)}.sh{fill:var(--shadow)}' +
+    '.pn{fill:Canvas}.bg{fill:var(--bg)}.st{stroke:var(--strand)}.th{stroke:var(--thread)}.sh{fill:var(--shadow)}' +
     LANES.map((_, i) => `.c${i}{color:var(--l${i})}`).join('')
   return `svg{${themeVars(dark)}}@media (prefers-color-scheme:light){svg{${themeVars(light)}}}${classes}`
 }
@@ -1100,9 +1100,17 @@ export function buildSvg(
           box,
         )) +
     defs(palette, frame.some(pulse => pulse.failed), options.fadeInMs) +
-    // No backdrop rect: the pane's own background shows through, so the drawing
-    // fits whatever theme (or none) the app is using. `--bg` is still the halo
-    // behind names and the outline of spheres.
+    // The backdrop. The desktop shows each new drawing in a fresh frame, blank
+    // until it loads, so the latest few are stacked and each must hide the ones
+    // under it: left transparent, their floors, halos and names add up (the
+    // pane darkens while drawings arrive and lightens as they settle) and the
+    // old ones ghost through the new. It is painted in the page's own canvas
+    // colour (`.pn`), not a palette colour, so it is the pane's colour with no
+    // theme and never a brown or cream block. Far past the view, so it is still
+    // covered while the view zooms.
+    (zoom === null
+      ? `<rect x="${n(left)}" y="${n(minY - MARGIN)}" width="${n(width)}" height="${n(height)}" class="pn"/>`
+      : `<rect x="-1e5" y="-1e5" width="2e5" height="2e5" class="pn"/>`) +
     // A subagent's Hub is tied to its parent's by a Strand on the floor,
     // which fades with it.
     drawn.hubs

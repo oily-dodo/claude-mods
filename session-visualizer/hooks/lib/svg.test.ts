@@ -25,6 +25,7 @@ import {
   ringCentre,
   ringRadius,
   routeOf,
+  themeStyle,
   viewBounds,
 } from './svg'
 import type { Lane } from './types'
@@ -542,4 +543,24 @@ test('a Hooks Node with a heat is tinted green to red, one without is not', () =
   expect(svg({ heat: 0 })).toContain('fill:hsl(120 ')
   expect(svg({ heat: 1 })).toContain('fill:hsl(0 ')
   expect(svg({})).not.toContain('fill:hsl(')
+})
+
+test('every drawing paints one opaque backdrop in the page canvas colour, before anything else, so drawings stacked under it do not show; a Pulse layer has none', () => {
+  const { drawn, pulses } = worstCase()
+  const scene = svgOf(draw(hubView('main', null, { Files: [nodeView('a.ts')] })))
+
+  // One rect, first, with no colour of its own: its fill is the `pn` class.
+  expect(scene.match(/<rect [^>]*class="pn"\/>/g)).toHaveLength(1)
+  expect(scene).not.toMatch(/<rect [^>]*class="pn"[^>]*fill=/)
+  expect(scene.indexOf('class="pn"')).toBeLessThan(scene.indexOf('<circle'))
+
+  // The class fills with the system canvas colour, which follows the app's
+  // light or dark mode and is the pane's own colour with no theme. A palette
+  // colour here is the brown or cream block that never matches the pane.
+  expect(themeStyle()).toContain('.pn{fill:Canvas}')
+
+  // Pulses ride in transparent layers over the drawings: no backdrop there.
+  const layer = buildPulseSvg(drawn, pulses.slice(0, 1), PALETTE, { fill: 0.95 })
+  if (!layer.ok) throw new Error('refused')
+  expect(layer.svg).not.toContain('class="pn"')
 })

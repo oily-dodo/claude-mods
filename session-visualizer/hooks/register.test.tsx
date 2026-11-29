@@ -483,10 +483,13 @@ test('new drawings stack over the rest drawing (at most three) and settle to it 
   const { clock, opens } = world(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await viz($, 'demo rate')
-  // The pane is opened on the colour every drawing is filled with.
+  // The pane itself is left to the app's own background; each drawing paints
+  // its own opaque backdrop (below) so the ones stacked under it do not show.
   expect(opens[0]).toEqual(expect.objectContaining({ backgroundColor: 'transparent' }))
 
-  // Mid-stream several drawings are stacked, each one opaque.
+  // Mid-stream several drawings are stacked, each one opaque: a backdrop
+  // before anything else, or their floors and halos add up and the pane
+  // darkens and lightens as drawings arrive and settle.
   await clock.advance(3_000)
   const busy = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const drawingsOf = async (ui: typeof busy) =>
@@ -494,7 +497,11 @@ test('new drawings stack over the rest drawing (at most three) and settle to it 
   const stacked = await drawingsOf(busy)
   // The rest drawing, and up to three newer ones over it.
   expect(stacked.length >= 2 && stacked.length <= 4).toBe(true)
-  for (const layer of stacked) expect(String(layer.props.source)).toContain('<rect ')
+  for (const layer of stacked) {
+    const source = String(layer.props.source)
+    expect(source.match(/<rect [^>]*class="pn"\/>/g)).toHaveLength(1)
+    expect(source.indexOf('class="pn"')).toBeLessThan(source.indexOf('<circle'))
+  }
   // While busy, every Box laid over the rest drawing holds a drawing or a
   // Pulse layer itself: no empty Box spans the pane to steal the pointer.
   for (const box of await busy.findAll({ type: 'Box' })) {

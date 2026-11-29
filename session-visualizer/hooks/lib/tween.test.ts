@@ -91,8 +91,10 @@ test('a frame after the drawing changed slides what moved, zooms the view, and t
   if (!after.ok) throw new Error('too big')
   expect(after.svg).toContain('<animate attributeName="viewBox"')
   expect(after.svg).toContain('<animate attributeName="d"')
-  // No backdrop rect: the pane's own background shows through.
-  expect(after.svg).not.toContain('<rect x="-1e5"')
+  // The backdrop reaches past any view it zooms through, so it still hides
+  // the drawings stacked under this one.
+  expect(after.svg).toContain('<rect x="-1e5"')
+  expect(after.svg).toContain('class="pn"')
 
   const settled = buildSvg(draw(40), [], undefined, { motion: createMotion(second.tweens, 5_000, TUNE) })
   if (!settled.ok) throw new Error('too big')

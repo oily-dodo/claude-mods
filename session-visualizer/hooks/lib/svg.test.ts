@@ -74,12 +74,12 @@ test('with a fill, the drawing takes that share of the width, centred, and the S
   const [minX, , width, height] = box.slice(1).map(Number) as [number, number, number, number]
   const [pixelWidth, pixelHeight] = size.slice(1).map(Number) as [number, number]
 
-  // The drawing (as drawn, plus the 24-unit margin each side) is 60% of the
-  // box, with equal room left and right.
+  // The drawing (the ring, with no margin at the sides) is 60% of the box,
+  // with equal room left and right.
   const bounds = viewBounds(drawn)
-  const drawnWidth = bounds.maxX - bounds.minX + 48
+  const drawnWidth = bounds.maxX - bounds.minX
   expect(Math.abs(drawnWidth / width - 0.6)).toBeLessThan(0.01)
-  expect(Math.abs(bounds.minX - 24 - minX - (minX + width - (bounds.maxX + 24)))).toBeLessThan(0.2)
+  expect(Math.abs(bounds.minX - minX - (minX + width - bounds.maxX))).toBeLessThan(0.2)
   // A height is named, in the viewBox's proportions, so no surface falls back
   // to its 150 px default.
   expect(Math.abs(pixelHeight / pixelWidth - height / width)).toBeLessThan(0.001)
@@ -92,7 +92,7 @@ test('with a fill, the drawing takes that share of the width, centred, and the S
   const grownWidth = Number(/viewBox="-?[\d.]+ -?[\d.]+ ([\d.]+)/.exec(grown.svg)![1])
   expect(grownWidth).toBeGreaterThan(width)
   const grownBounds = viewBounds(bigger)
-  expect(Math.abs((grownBounds.maxX - grownBounds.minX + 48) / grownWidth - 0.6)).toBeLessThan(0.01)
+  expect(Math.abs((grownBounds.maxX - grownBounds.minX) / grownWidth - 0.6)).toBeLessThan(0.01)
 })
 
 test('the SVG is one valid element whose viewBox holds the whole layout, with every Lane named', () => {
@@ -108,9 +108,10 @@ test('the SVG is one valid element whose viewBox holds the whole layout, with ev
   const [minX, minY, width, height] = box.slice(1).map(Number) as [number, number, number, number]
   // The box holds everything as drawn: tilted, lifted, Lane names included.
   const seen = viewBounds(drawn)
-  expect(minX).toBeLessThan(seen.minX)
+  // (At the sides it is the ring itself, with no room left over.)
+  expect(minX).toBeLessThan(seen.minX + 0.1)
   expect(minY).toBeLessThan(seen.minY)
-  expect(minX + width).toBeGreaterThan(seen.maxX)
+  expect(minX + width).toBeGreaterThan(seen.maxX - 0.1)
   expect(minY + height).toBeGreaterThan(seen.maxY)
 
   for (const lane of LANES) expect(svg).toContain(`>${lane}</text>`)

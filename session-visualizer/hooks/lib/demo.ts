@@ -14,6 +14,10 @@ export type Step = { at: number } & (
   | { kind: 'spawn'; hub: string; parent: string; type: string }
   | { kind: 'endHub'; hub: string }
   | { kind: 'hook'; run: Omit<HookRun, 'id' | 'at'> }
+  // A model request's tokens, once it has answered (`id` is its Activity).
+  | { kind: 'usage'; id: string; model: string; ms: number; input: number; output: number; cacheRead: number; cacheWrite: number }
+  // The engine's verdict on a tool call, for the Permissions Lane's tint and hover.
+  | { kind: 'verdict'; tool: string; decision: 'allow' | 'ask' | 'deny'; reason?: string; rule?: string }
 )
 
 export const SCENARIOS = {
@@ -34,7 +38,9 @@ export const isScenario = (name: string): name is Scenario =>
 
 // Builds steps for one run. `run` prefixes every id, so two runs never share
 // an Activity or a Hub.
-function builder(run: string) {
+// `withTokens`: each model request also reports made-up tokens (the burst tour
+// shows the token total; the stress scripts leave it out and keep their counts).
+function builder(run: string, withTokens = false) {
   const steps: Step[] = []
   let count = 0
 
@@ -61,6 +67,20 @@ function builder(run: string) {
       },
     })
     steps.push({ at: at + ms, kind: 'end', id, result: options.result ?? 'ok' })
+    // A model request reports tokens too: made-up, but the same every run.
+    if (withTokens && lane === 'Model') {
+      steps.push({
+        at: at + ms,
+        kind: 'usage',
+        id,
+        model: raw,
+        ms,
+        input: 2_400 + count * 310,
+        output: 700 + count * 95,
+        cacheRead: 38_000 + count * 8_500,
+        cacheWrite: 1_100 + count * 120,
+      })
+    }
   }
   const spawn = (at: number, hub: string, parent: string, type: string): void => {
     steps.push({
@@ -84,15 +104,27 @@ function builder(run: string) {
       run: { event, forWhat, ms, limitMs, outcome: timedOut ? 'timeout' : 'ok' },
     })
   }
+  // A permission check on `tool` from `at` to `at + ms`: its Node on the
+  // Permissions Lane, and the verdict that tints it (a denial is a failure).
+  const check = (
+    at: number,
+    ms: number,
+    tool: string,
+    decision: 'allow' | 'ask' | 'deny',
+    extra: { reason?: string; rule?: string } = {},
+  ): void => {
+    act(at, ms, 'Permissions', tool, { result: decision === 'deny' ? 'error' : 'ok' })
+    steps.push({ at: at + ms, kind: 'verdict', tool, decision, ...extra })
+  }
   // Stable order: by time, and in the order written when times tie.
   const done = (): Step[] =>
     steps.map((step, i) => ({ step, i })).sort((a, b) => a.step.at - b.step.at || a.i - b.i).map(({ step }) => step)
 
-  return { act, hookRun, spawn, endHub, done }
+  return { act, check, hookRun, spawn, endHub, done }
 }
 
 function burst(run: string): Step[] {
-  const { act, hookRun, spawn, endHub, done } = builder(run)
+  const { act, check, hookRun, spawn, endHub, done } = builder(run, true)
 
   act(0, 2_500, 'Model', 'claude-opus-5-5')
   hookRun(300, 120, 'UserPromptSubmit', 'turn', 60_000)
@@ -104,7 +136,10 @@ function burst(run: string): Step[] {
   hookRun(1_300, 5_000, 'PreToolUse', 'Bash', 5_000)
   hookRun(2_200, 420, 'PreToolUse', 'Read', 5_000)
   hookRun(3_000, 2_600, 'PreToolUse', 'Bash', 5_000)
-  act(1_400, 1_200, 'Permissions', 'Bash')
+  // The mode allows Bash by itself; a Write is asked about; a fetch is denied.
+  check(1_400, 1_200, 'Bash', 'allow')
+  check(2_000, 800, 'Write', 'ask', { reason: 'Writing outside the project needs your OK' })
+  check(4_200, 700, 'WebFetch', 'deny', { reason: 'Blocked by a rule', rule: 'WebFetch(domain:evil.example)' })
   act(2_700, 300, 'Shell', 'git status')
   // A failure: its return Pulse is red.
   act(3_100, 1_100, 'Shell', 'npm test', { result: 'error' })
@@ -128,7 +163,8 @@ function burst(run: string): Step[] {
 
   hookRun(11_200, 150, 'PostToolUse', 'Bash', 30_000)
   hookRun(11_400, 1_900, 'Stop', 'turn', 60_000)
-  act(11_500, 1_500, 'Model', 'claude-opus-5-5')
+  // The session switches model: a third Model Node with its own count.
+  act(11_500, 1_500, 'Model', 'claude-sonnet-5-5')
 
   return done()
 }

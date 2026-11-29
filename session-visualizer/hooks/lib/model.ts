@@ -94,6 +94,10 @@ type LogData = {
   agentName: string | null
   durationMs: number | null
   result: Result | null
+  // The tokens a model request spent (uncached input, output), for the In and
+  // Out columns; null on a row with none, which is every row but a Model's.
+  tokensIn: number | null
+  tokensOut: number | null
 }
 
 // Where a started Activity lives and when it began, until it finishes.
@@ -117,7 +121,8 @@ export type NodeView = {
   lastDurationMs: number | null
   // 1 while running, then fading to DEFAULTS.floorBrightness as it sits idle.
   brightness: number
-  // A Hooks Node only: how near its event's last run came to its limit, 0 to 1.
+  // A Hooks Node: how near its event's last run came to its limit. A Permissions
+  // Node: 0.55 once a call was asked about, 1 once one was denied. 0 to 1.
   heat?: number | null
 }
 
@@ -141,6 +146,8 @@ export type LogView = {
   agent: string | null
   durationMs: number | null
   result: Result | null
+  tokensIn: number | null
+  tokensOut: number | null
 }
 export type Snapshot = { hubs: HubView[]; agents: AgentView[]; log: LogView[] }
 
@@ -253,6 +260,8 @@ export function record(model: Model, activity: Activity, now: number): Model {
         : nameOf(model.agents.find(agent => agent.id === activity.agentId)?.type ?? null, activity.agentId),
     durationMs: null,
     result: null,
+    tokensIn: null,
+    tokensOut: null,
   }
 
   return trim({
@@ -265,9 +274,10 @@ export function record(model: Model, activity: Activity, now: number): Model {
     },
     agents: touchAgent(model.agents, activity.agentId, 1, now),
     // A hook's run is not a call: it has the Hooks lists, so it does not crowd
-    // the table (every tool call raises at least one).
+    // the table (every tool call raises at least one). Nor is a permission
+    // verdict, one of which comes with every call.
     log:
-      activity.lane === 'Hooks'
+      activity.lane === 'Hooks' || activity.lane === 'Permissions'
         ? model.log
         : [entry, ...model.log.filter(one => one.id !== activity.id)].slice(0, DEFAULTS.logRows),
   })
@@ -440,7 +450,12 @@ function nameOf(type: string | null, id: string): string {
 
 // `hookHeat` is the closeness to its limit of each hook event's last run, by
 // event name; it tints the Nodes of the Hooks Lane.
-export function snapshot(model: Model, now: number, hookHeat: Readonly<Record<string, number>> = {}): Snapshot {
+export function snapshot(
+  model: Model,
+  now: number,
+  hookHeat: Readonly<Record<string, number>> = {},
+  permHeat: Readonly<Record<string, number>> = {},
+): Snapshot {
   return {
     hubs: model.hubs.map(hub => ({
       id: hub.id,
@@ -459,6 +474,7 @@ export function snapshot(model: Model, now: number, hookHeat: Readonly<Record<st
           lastDurationMs: node.lastDurationMs,
           brightness: brightnessOf(node, now),
           ...(lane === 'Hooks' && hookHeat[node.key] !== undefined ? { heat: hookHeat[node.key] } : {}),
+          ...(lane === 'Permissions' && permHeat[node.key] !== undefined ? { heat: permHeat[node.key] } : {}),
         })),
       })),
     })),
@@ -467,6 +483,14 @@ export function snapshot(model: Model, now: number, hookHeat: Readonly<Record<st
       .filter(agent => agent.opacity > 0),
     log: model.log.map(({ agentName, ...entry }) => ({ ...entry, agent: agentName })),
   }
+}
+
+// Puts a model request's tokens on its row of the table, once the response is
+// in. A row that is not there (never recorded, or pushed out) is left alone.
+export function setTokens(model: Model, id: string, tokensIn: number, tokensOut: number): Model {
+  if (!model.log.some(entry => entry.id === id)) return model
+
+  return { ...model, log: model.log.map(entry => (entry.id === id ? { ...entry, tokensIn, tokensOut } : entry)) }
 }
 
 // Sets what a Node says on hover, once it exists (the Hooks Lane's change with

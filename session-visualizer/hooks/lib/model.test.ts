@@ -8,10 +8,62 @@ import {
   finish,
   record,
   setHover,
+  setTokens,
   snapshot,
   spawnAgent,
   sweep,
 } from './model'
+
+const modelCall = (id = 'm1'): Activity => ({
+  id,
+  agentId: null,
+  lane: 'Model',
+  key: 'claude-opus-5-5',
+  label: 'claude-opus-5-5',
+  hover: 'claude-opus-5-5',
+})
+
+test('a permission verdict touches its Node but never takes a row of the call table', () => {
+  const model = record(createModel(), { ...modelCall('p1'), lane: 'Permissions', key: 'Bash', label: 'Bash' }, 1000)
+  const view = snapshot(model, 1000)
+  expect(view.log).toEqual([])
+  expect(view.hubs[0]?.lanes.find(lane => lane.lane === 'Permissions')?.nodes).toMatchObject([{ key: 'Bash', count: 1 }])
+})
+
+test('a table row starts with no tokens, and a call that has none keeps it so', () => {
+  const model = record(record(createModel(), read(), 1000), modelCall(), 1100)
+  for (const row of snapshot(model, 1100).log) {
+    expect(row.tokensIn).toBeNull()
+    expect(row.tokensOut).toBeNull()
+  }
+})
+
+test("setTokens puts a request's tokens on its row and on no other", () => {
+  let model = record(record(createModel(), read(), 1000), modelCall(), 1100)
+  model = setTokens(model, 'm1', 120, 45)
+  const rows = snapshot(model, 1100).log
+  expect(rows.find(row => row.id === 'm1')).toMatchObject({ tokensIn: 120, tokensOut: 45 })
+  expect(rows.find(row => row.id === 't1')).toMatchObject({ tokensIn: null, tokensOut: null })
+})
+
+test('setTokens on a row that is not in the table changes nothing', () => {
+  const model = record(createModel(), modelCall(), 1000)
+  expect(setTokens(model, 'nope', 1, 2)).toEqual(model)
+})
+
+test('setTokens never changes the model it was given', () => {
+  const model = record(createModel(), modelCall(), 1000)
+  const before = JSON.stringify(model)
+  setTokens(model, 'm1', 1, 2)
+  expect(JSON.stringify(model)).toBe(before)
+})
+
+test('a row keeps its tokens through finish', () => {
+  let model = record(createModel(), modelCall(), 1000)
+  model = setTokens(model, 'm1', 10, 20)
+  model = finish(model, 'm1', 'ok', 1500)
+  expect(snapshot(model, 1500).log[0]).toMatchObject({ tokensIn: 10, tokensOut: 20, durationMs: 500 })
+})
 
 const read = (id = 't1', key = '/p/a.ts'): Activity => ({
   id,

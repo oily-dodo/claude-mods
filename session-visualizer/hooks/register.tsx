@@ -1,12 +1,12 @@
 import { atom, read, update } from 'claude-code'
 import type { Hook, Register } from 'claude-code'
 
-import type { Frame, HookBook as SavedBook, Layer } from '../types'
+import type { Frame, HookBook as SavedBook, Layer, ModelBook as SavedModels, PermBook as SavedPerms } from '../types'
 import { toActivity } from './lib/activity'
 import type { ToolCall } from './lib/activity'
 import { SCENARIOS, isScenario, lengthOf, script } from './lib/demo'
 import type { Scenario, Step } from './lib/demo'
-import { GEOMETRY, layout } from './lib/layout'
+import { GEOMETRY, layout, scaleAbout } from './lib/layout'
 import {
   createMeter,
   noteEvent,
@@ -22,6 +22,7 @@ import {
   finish,
   record,
   setHover,
+  setTokens,
   snapshot,
   spawnAgent,
   sweep,
@@ -36,9 +37,9 @@ import { createMotion } from './lib/tween'
 import type { MotionTuning, Tween } from './lib/tween'
 import { PULSE, createPulses, play, request } from './lib/pulses'
 import type { PulseState } from './lib/pulses'
-import { PALETTE, SVG_LIMIT, buildPulseSvg, buildSvg, unionBounds, viewBounds } from './lib/svg'
+import { PALETTE, SVG_LIMIT, VIEW, buildPulseSvg, buildSvg, ringCentre, ringRadius, unionBounds, viewBounds } from './lib/svg'
 import type { Reveal } from './lib/svg'
-import { ERROR_COLOR, OK_COLOR, heatColor, tookColor } from './lib/table'
+import { ERROR_COLOR, OK_COLOR, heatColor, tokenText, tookColor } from './lib/table'
 import {
   createBook,
   eventRows,
@@ -51,6 +52,10 @@ import {
   worstRows,
 } from './lib/hooktiming'
 import type { HookBook, HookRun, Limits } from './lib/hooktiming'
+import { createModelBook, hoverForModel, hoverForTotals, noteStep, totalsLine, usageFrom } from './lib/modeluse'
+import type { ModelBook } from './lib/modeluse'
+import { createPermBook, hoverForTool, notePermission, permKey, tintOf, verdictFrom } from './lib/permissions'
+import type { PermBook } from './lib/permissions'
 
 // The wiring of the Viz. Every tunable lives here; the logic it calls is pure
 // and lives in ./lib. Every hook is passive (ADR-0001): it records, swallows
@@ -77,9 +82,10 @@ const GEOMETRY_OVERRIDES: Partial<typeof GEOMETRY> = {
 }
 Object.assign(GEOMETRY, GEOMETRY_OVERRIDES)
 
-// How fast a Pulse travels, against the 500 ms each way in pulses.ts: 0.7 is
-// 70% of that speed, so each way takes about 714 ms.
-const PULSE_SPEED = 0.3
+// How fast a Pulse travels, against the 500 ms each way in pulses.ts: 0.4 is
+// 40% of that speed, so each way takes about 1250 ms. (Was 0.3, 1667 ms; sped
+// up by a third because Pulses outlasted the calls they showed.)
+const PULSE_SPEED = 0.4
 Object.assign(PULSE, { travelMs: Math.round(500 / PULSE_SPEED) })
 
 const DRAWING = {
@@ -169,8 +175,13 @@ const TIMING = {
   pulseLayers: 16,
   // The view only grows while things arrive, so the plate never zooms in and
   // out frame by frame; once it has not had to grow for this long, it closes
-  // in on the drawing again (one smooth zoom).
-  viewRelaxMs: 8_000,
+  // in on the drawing again (one smooth zoom). Never, for now: the plate holds
+  // its size until /session-viz reset rather than zooming in after a quiet spell.
+  viewRelaxMs: Number.POSITIVE_INFINITY,
+  // Room added around the view whenever it is made or has to grow, as a share
+  // of its size, so the small wobbles (a Hub sliding, a name near the edge)
+  // fall inside it and only a real change in size zooms the drawing.
+  viewPad: 0,
 }
 
 // ---- State ------------------------------------------------------------------
@@ -183,7 +194,7 @@ const TITLE = 'Viz'
 const modelAtom = atom(
   { plugin: 'session-visualizer', key: 'model' } as const,
   createModel(),
-  { shape: 'model-3' },
+  { shape: 'model-4' },
 )
 const pulsesAtom = atom(
   { plugin: 'session-visualizer', key: 'pulses' } as const,
@@ -194,13 +205,25 @@ const emptyFrame = (): Frame => ({ rest: null, layers: [], pulses: [], banner: n
 const frameAtom = atom(
   { plugin: 'session-visualizer', key: 'frame' } as const,
   emptyFrame(),
-  { shape: 'frame-7' },
+  { shape: 'frame-8' },
 )
 // The timed hook runs (see lib/hooktiming.ts).
 const hooksAtom = atom(
   { plugin: 'session-visualizer', key: 'hooks' } as const,
   createBook() as SavedBook,
   { shape: 'hooks-1' },
+)
+// The models that answered and the session's tokens (see lib/modeluse.ts).
+const modelsAtom = atom(
+  { plugin: 'session-visualizer', key: 'models' } as const,
+  createModelBook() as SavedModels,
+  { shape: 'models-1' },
+)
+// What the permission checks decided, per tool (see lib/permissions.ts).
+const permsAtom = atom(
+  { plugin: 'session-visualizer', key: 'perms' } as const,
+  createPermBook() as SavedPerms,
+  { shape: 'perms-1' },
 )
 
 type Host = Parameters<Hook<'session.start'>>[0]
@@ -213,6 +236,8 @@ type Applied =
   | Omit<Extract<Step, { kind: 'spawn' }>, 'at'>
   | Omit<Extract<Step, { kind: 'endHub' }>, 'at'>
   | Omit<Extract<Step, { kind: 'hook' }>, 'at'>
+  | Omit<Extract<Step, { kind: 'usage' }>, 'at'>
+  | Omit<Extract<Step, { kind: 'verdict' }>, 'at'>
 
 // The working copy. `$.state` holds the saved copy, written by `flush`, which
 // is what a reload of this module starts from.
@@ -228,8 +253,12 @@ let frozen: string | null = null
 let lastFrame: Frame = emptyFrame()
 // Every hook event's timed runs, and what the settings configure for each.
 let book: HookBook = createBook()
+let modelBook: ModelBook = createModelBook()
+let permBook: PermBook = createPermBook()
 let limits: Limits = {}
 let hookSeq = 0
+let stepSeq = 0
+let permSeq = 0
 // When the rest drawing was last replaced (see `settle`).
 let restSince = -Infinity
 
@@ -267,6 +296,22 @@ let lastError: string | null = null
 let pivots = new Map<string, Point>()
 let fans = new Map<string, number[]>()
 let tweens = new Map<string, Tween>()
+// Whether the two Hooks lists (the slowest runs, the events) show under the
+// call table. Off by default: the call table is always shown. A module
+// variable, so a reload starts hidden again. Hooks are still timed either way.
+let showHookLists = false
+// Each Hub's outer ring is a fixed size (its minimum), and what is inside is
+// scaled to fit it: Nodes come nearer the Hub and shrink as more arrive, and
+// the ring, so the plate, never changes size.
+function fitRings(drawnHubs: ReturnType<typeof layout>['hubs']): ReturnType<typeof layout>['hubs'] {
+  return drawnHubs.map(hub => {
+    const fixed = hub.r * VIEW.ringMin
+    const need = ringRadius(hub)
+    const fitted = need > fixed ? scaleAbout(hub, fixed / need, ringCentre(hub)) : hub
+
+    return { ...fitted, ringHold: fixed }
+  })
+}
 // The view box held around the drawing, and when it last had to grow.
 let held: { bounds: Bounds; grewAt: number } | null = null
 
@@ -275,12 +320,19 @@ const sameBounds = (a: Bounds, b: Bounds): boolean =>
 
 // The view for this frame: the held box, grown to take in the drawing, or
 // closed in on it once it has not grown for `viewRelaxMs`.
+const padded = (box: Bounds, share: number): Bounds => {
+  const x = (box.maxX - box.minX) * share
+  const y = (box.maxY - box.minY) * share
+
+  return { minX: box.minX - x, minY: box.minY - y, maxX: box.maxX + x, maxY: box.maxY + y }
+}
+
 function holdView(tight: Bounds, at: number): Bounds {
   if (held === null) {
-    held = { bounds: tight, grewAt: at }
+    held = { bounds: padded(tight, TIMING.viewPad), grewAt: at }
   } else {
     const grown = unionBounds(held.bounds, tight)
-    if (!sameBounds(grown, held.bounds)) held = { bounds: grown, grewAt: at }
+    if (!sameBounds(grown, held.bounds)) held = { bounds: padded(grown, TIMING.viewPad), grewAt: at }
     else if (at - held.grewAt >= TIMING.viewRelaxMs && !sameBounds(tight, held.bounds)) held = { bounds: tight, grewAt: at }
   }
 
@@ -326,6 +378,19 @@ const noteError = (error: unknown): void => {
 function noteHook(run: HookRun): void {
   book = noteRun(book, run)
   model = setHover(model, 'Hooks', run.event, hoverFor(run.event, book, limits))
+}
+
+// A tool's Node is tinted by the worst verdict it has seen: amber once a call
+// was asked about, red once one was denied; one only allowed keeps its colour.
+function permHeat(): Record<string, number> {
+  const heat: Record<string, number> = {}
+  for (const [key, stats] of Object.entries(permBook.tools)) {
+    const tint = tintOf(stats)
+    if (tint === 'deny') heat[key] = 1
+    else if (tint === 'ask') heat[key] = 0.55
+  }
+
+  return heat
 }
 
 // How near each event's last run came to its limit, by event.
@@ -387,6 +452,19 @@ function ingest($: Host, change: Applied, at: number): void {
       case 'hook':
         noteHook({ ...change.run, id: `hook-${++hookSeq}`, at })
         break
+      case 'verdict': {
+        const key = permKey(change.tool)
+        permBook = notePermission(permBook, { tool: change.tool, at, decision: change.decision, reason: change.reason, rule: change.rule })
+        model = setHover(model, 'Permissions', key, hoverForTool(key, permBook))
+        break
+      }
+      case 'usage': {
+        const used = { input: change.input, output: change.output, cacheRead: change.cacheRead, cacheWrite: change.cacheWrite, model: change.model }
+        modelBook = noteStep(modelBook, { at, requested: change.model, ms: change.ms, usage: used })
+        model = setTokens(model, change.id, change.input, change.output)
+        model = setHover(model, 'Model', change.model, hoverForModel(change.model, modelBook))
+        break
+      }
     }
     noteEvent(meter, at)
   } finally {
@@ -456,12 +534,13 @@ async function flush($: Host): Promise<void> {
     // has a tiny view, and the first real one would zoom out from it, the Hub
     // filling the pane for a moment.
     if (frozen === null && model.hubs.length > 0) {
-      const view = snapshot(model, at, hookHeat())
+      const view = snapshot(model, at, hookHeat(), permHeat())
       log = view.log
-      hookWorst = worstRows(book)
-      hookEvents = eventRows(book)
+      hookWorst = showHookLists ? worstRows(book) : []
+      hookEvents = showHookLists ? eventRows(book) : []
       const laid = layout(view, spread(view.hubs))
-      const drawnLayout = applyPivot(laid, steer(laid.hubs))
+      const pivoted = applyPivot(laid, steer(laid.hubs))
+      const drawnLayout = { ...pivoted, hubs: fitRings(pivoted.hubs) }
       const hold = holdView(viewBounds(drawnLayout), at)
       // The Pulses that started now, in one new layer, drawn once. Each
       // outbound one's Node waits for it (see `reveals` below).
@@ -492,6 +571,8 @@ async function flush($: Host): Promise<void> {
         }
       }
 
+      const totalsText = totalsLine(modelBook)
+      const tokens = totalsText === null ? undefined : { text: totalsText, hover: hoverForTotals(modelBook) }
       const motion = createMotion(tweens, shownAt, MOTION)
       // The drawing holds no Pulses: they are in layers of their own (above),
       // so redrawing it never touches one in flight.
@@ -502,13 +583,14 @@ async function flush($: Host): Promise<void> {
         reveals,
         agents: view.agents,
         hold,
+        tokens,
       })
       // The slides cost room in the SVG: past the limit, the frame is drawn
       // without them, and the next starts from where things are.
       tweens = motion.tweens
       if (!built.ok) {
         tweens = new Map()
-        built = buildSvg(drawnLayout, [], COLORS, { fill: DRAWING.fill, fadeInMs: TIMING.fadeInMs, reveals, agents: view.agents, hold })
+        built = buildSvg(drawnLayout, [], COLORS, { fill: DRAWING.fill, fadeInMs: TIMING.fadeInMs, reveals, agents: view.agents, hold, tokens })
       }
       drawnNodes = new Set(
         drawnLayout.hubs.flatMap(hub => hub.lanes.flatMap(lane => lane.nodes.map(node => nodeKey(hub.id, node.key)))),
@@ -576,6 +658,8 @@ async function flush($: Host): Promise<void> {
   await update($, modelAtom, () => model)
   await update($, pulsesAtom, () => pulses)
   await update($, hooksAtom, () => book)
+  await update($, modelsAtom, () => modelBook)
+  await update($, permsAtom, () => permBook)
 }
 
 // The rest drawing as a copy of `layer`, with the same id (so it is known as
@@ -618,11 +702,33 @@ function settle($: Host, after = TIMING.settleMs): void {
 
 // The columns of the call table: what each shows, and its width in cells (the
 // name takes what is left).
-const COLUMNS = { time: 9, lane: 12, agent: 17, took: 8, result: 8 }
+const COLUMNS = { time: 9, lane: 12, agent: 16, tokens: 6, took: 8, result: 8 }
 
 // The columns of the two Hooks lists (the event takes what is left).
 const HOOK_COLUMNS = { time: 9, forWhat: 12, took: 9, limit: 8, result: 10 }
 const EVENT_COLUMNS = { runs: 7, slowest: 10, average: 10, timeouts: 10 }
+
+// The call table's columns for a pane `columns` wide: the Call column takes
+// what the others leave (a flexible one would let a long name push its
+// neighbours out of line). As the pane narrows, Call shrinks first, down to
+// `CALL_MIN`; then the Agent column shrinks, down to `AGENT_MIN`, before it
+// goes; then Time goes. `agent` is the Agent column's width, 0 when it is gone.
+const CALL_MIN = 12
+const AGENT_MIN = 6
+function callColumns(columns: number): { time: boolean; agent: number; call: number } {
+  const base = columns - 1 - COLUMNS.lane - 2 * COLUMNS.tokens - COLUMNS.took - COLUMNS.result
+  const withTime = base - COLUMNS.time
+  const time = withTime >= CALL_MIN
+  const rest = time ? withTime : base
+  const wanted = time ? Math.min(COLUMNS.agent, rest - CALL_MIN) : 0
+  const agent = wanted >= AGENT_MIN ? wanted : 0
+
+  return { time, agent, call: Math.max(6, rest - agent) }
+}
+
+// A text cut to `chars` characters, with an ellipsis where it was cut.
+const cut = (text: string, chars: number): string =>
+  text.length <= chars ? text : `${text.slice(0, Math.max(1, chars - 1))}…`
 
 const two = (value: number): string => String(value).padStart(2, '0')
 // A call's start as the clock on the wall reads it.
@@ -695,12 +801,33 @@ const DEMOS = Object.keys(SCENARIOS).join('|')
 const USAGE = [
   '/session-viz                  open or close the Viz (or resume a frozen one)',
   `/session-viz demo [${DEMOS}]  play made-up Activities (burst when none is named)`,
+  '/session-viz hooks [on|off]   show or hide the Hooks lists under the calls (hidden at first)',
   '/session-viz stats [reset]    the self-meter, or start it again',
   '/session-viz reset            clear the Viz back to an empty pane',
 ].join('\n')
 
 const ms = (value: number): string => `${value.toFixed(2)} ms`
 const count = (value: number): string => value.toLocaleString('en-US')
+
+// The self-meter's lines for model use and permission checks. A saved record
+// that cannot be read says so instead of failing the whole report.
+function usageLines(): string[] {
+  try {
+    const requests = Object.values(modelBook.models).reduce((n, one) => n + one.requests, 0)
+    const total = Object.values(permBook.tools).reduce(
+      (sum, one) => ({ allows: sum.allows + one.allows, asks: sum.asks + one.asks, denies: sum.denies + one.denies }),
+      { allows: 0, asks: 0, denies: 0 },
+    )
+
+    return [
+      `model requests: ${requests}`,
+      `tokens: in ${modelBook.totals.input}, out ${modelBook.totals.output}, cache read ${modelBook.totals.cacheRead}`,
+      `permission checks: ${total.allows + total.asks + total.denies} (${total.allows} allowed, ${total.asks} asked, ${total.denies} denied)`,
+    ]
+  } catch {
+    return ['model requests and permission checks: unreadable']
+  }
+}
 
 function stats(at: number): string {
   const slow = p95(meter)
@@ -717,6 +844,7 @@ function stats(at: number): string {
     `pane width: ${paneColumns === null ? 'not drawn yet' : `${paneColumns} columns, drawn ${Math.round(paneColumns * DRAWING.pxPerColumn)} px wide`}`,
     `Nodes shown: ${drawn.nodes}, merged: ${drawn.merged}, Hubs: ${drawn.hubs}`,
     `Pulses playing: ${drawn.playing}, dropped: ${pulses.dropped}`,
+    ...usageLines(),
     `saved state: ${count(saved)} characters, ${Object.keys(model.inFlight).length} Activities in flight`,
     `recording errors: ${recordingErrors}${lastError === null ? '' : ` (last: ${lastError})`}`,
     `frozen: ${frozen ?? 'no'}`,
@@ -769,11 +897,15 @@ async function reset($: Host): Promise<string> {
   restSince = -Infinity
   lastFrame = emptyFrame()
   book = createBook()
+  modelBook = createModelBook()
+  permBook = createPermBook()
   drawn = { chars: 0, nodes: 0, merged: 0, hubs: 0, playing: 0 }
   await update($, modelAtom, () => model)
   await update($, pulsesAtom, () => pulses)
   await update($, frameAtom, () => lastFrame)
   await update($, hooksAtom, () => book)
+  await update($, modelsAtom, () => modelBook)
+  await update($, permsAtom, () => permBook)
   if (isOpen) schedule($)
 
   return 'The Viz is reset: an empty pane, and Activity is collected again from now.'
@@ -794,6 +926,17 @@ async function command($: Host, args: string): Promise<string> {
   }
 
   if (word === 'reset') return reset($)
+
+  if (word === 'hooks') {
+    if (arg !== '' && arg !== 'on' && arg !== 'off') return USAGE
+    showHookLists = arg === '' ? !showHookLists : arg === 'on'
+    // Redraw now, so the lists come or go without waiting for the next Activity.
+    if (isOpen) schedule($)
+
+    return showHookLists
+      ? 'The Hooks lists (slowest runs, events) are shown under the calls.'
+      : 'The Hooks lists are hidden. /session-viz hooks shows them again.'
+  }
 
   if (word === 'stats') {
     const at = await sync($)
@@ -820,7 +963,7 @@ export const register: Register = on => {
       await $.command.register({
         name: 'session-viz',
         description: 'Open or close the Viz, play a demo, or show its self-meter',
-        argumentHint: '[demo [burst|rate|flood|nodes] | stats [reset] | reset]',
+        argumentHint: '[demo [burst|rate|flood|nodes] | hooks [on|off] | stats [reset] | reset]',
       })
     } catch (error) {
       noteError(error)
@@ -834,6 +977,8 @@ export const register: Register = on => {
       pulses = await read($, pulsesAtom)
       lastFrame = await read($, frameAtom)
       book = await read($, hooksAtom)
+      modelBook = await read($, modelsAtom)
+      permBook = await read($, permsAtom)
       if (await isShown($)) opened($)
     } catch (error) {
       noteError(error)
@@ -911,6 +1056,64 @@ export const register: Register = on => {
     return ran
   }).catch(($, e, next) => (next as unknown as (e: unknown) => Promise<never>)(e))
 
+  // Passive: a model request goes on exactly as it came, every chunk and the
+  // whole response handed back untouched. `yield*` passes the stream through,
+  // so this hook never holds a chunk. What the request cost is recorded once it
+  // is over, and a failure of ours is counted, never thrown.
+  on('turn.step', async function* ($, e, next) {
+    const id = `step-${++stepSeq}`
+    const requested = e.model
+    const startedAt = now()
+    const began = performance.now()
+    try {
+      ingest($, { kind: 'start', activity: { id, agentId: e.agentId ?? null, lane: 'Model', key: requested, label: requested, hover: requested } }, startedAt)
+    } catch (error) {
+      noteError(error)
+    }
+    let response: Awaited<ReturnType<typeof next>['result']> | undefined
+    try {
+      response = yield* next(e)
+
+      return response
+    } finally {
+      try {
+        const used = usageFrom(response?.usage)
+        modelBook = noteStep(modelBook, { at: startedAt, requested, ms: performance.now() - began, effort: e.effort, usage: used })
+        if (used !== null) model = setTokens(model, id, used.input, used.output)
+        model = setHover(model, 'Model', requested, hoverForModel(used?.model ?? requested, modelBook))
+        const failed = response === undefined || response.stopReason === null || response.stopReason === 'refusal'
+        ingest($, { kind: 'end', id, result: failed ? 'error' : 'ok' }, now())
+      } catch (error) {
+        noteError(error)
+      }
+    }
+  }).catch(async function* ($, e, next) {
+    return yield* next(e)
+  })
+
+  // Passive: the engine's verdict on a call (allow, ask or deny) is read after
+  // the fact and handed back as it came. Every check is counted, the ones the
+  // mode allows by itself too, so the lane shows how busy the checks are.
+  on('tool.check', async ($, e, next) => {
+    const ran = await next(e)
+    try {
+      const verdict = verdictFrom(ran)
+      if (verdict !== null) {
+        const key = permKey(e.tool)
+        const at = now()
+        const id = `perm-${++permSeq}`
+        permBook = notePermission(permBook, { tool: e.tool, at, ...verdict })
+        ingest($, { kind: 'start', activity: { id, agentId: e.agentId ?? null, lane: 'Permissions', key, label: key, hover: key } }, at)
+        model = setHover(model, 'Permissions', key, hoverForTool(key, permBook))
+        ingest($, { kind: 'end', id, result: verdict.decision === 'deny' ? 'error' : 'ok' }, now())
+      }
+    } catch (error) {
+      noteError(error)
+    }
+
+    return ran
+  }).catch(($, e, next) => next(e))
+
   // A subagent starts: its label (named by its type) appears under the Agents
   // badge. Passive, as above: the spawn goes on and comes back as it was.
   on('agent.spawn', async ($, e, next) => {
@@ -959,6 +1162,7 @@ export const register: Register = on => {
     // The desktop draws an SVG at the pixel size it is given, and without one
     // falls back to a 150 px tall box, so both sizes are named.
     const width = Math.max(100, Math.round(e.props.bodyColumns * DRAWING.pxPerColumn))
+    const table = callColumns(e.props.bodyColumns)
 
     return (
       <Box flexDirection="column">
@@ -1023,19 +1227,25 @@ export const register: Register = on => {
         {frame.log.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
             <Box flexDirection="row">
-              <Box width={COLUMNS.time}><Text dimColor bold>Time</Text></Box>
+              {table.time && <Box width={COLUMNS.time}><Text dimColor bold>Time</Text></Box>}
               <Box width={COLUMNS.lane}><Text dimColor bold>Lane</Text></Box>
-              <Box flexGrow={1} flexShrink={1}><Text dimColor bold>Call</Text></Box>
-              <Box width={COLUMNS.agent}><Text dimColor bold>Agent</Text></Box>
+              <Box width={table.call}><Text dimColor bold>Call</Text></Box>
+              {table.agent > 0 && <Box width={table.agent}><Text dimColor bold>{cut('Agent', table.agent - 1)}</Text></Box>}
+              <Box width={COLUMNS.tokens}><Text dimColor bold>In</Text></Box>
+              <Box width={COLUMNS.tokens}><Text dimColor bold>Out</Text></Box>
               <Box width={COLUMNS.took}><Text dimColor bold>Took</Text></Box>
               <Box width={COLUMNS.result}><Text dimColor bold>Result</Text></Box>
             </Box>
             {frame.log.map(row => (
               <Box key={`call-${row.id}`} flexDirection="row">
-                <Box width={COLUMNS.time}><Text dimColor>{clockTime(row.at)}</Text></Box>
+                {table.time && <Box width={COLUMNS.time}><Text dimColor>{clockTime(row.at)}</Text></Box>}
                 <Box width={COLUMNS.lane}><Text>{row.lane}</Text></Box>
-                <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end">{row.label}</Text></Box>
-                <Box width={COLUMNS.agent}><Text wrap="truncate-end" dimColor={row.agent === null}>{row.agent ?? 'main'}</Text></Box>
+                <Box width={table.call}><Text wrap="truncate-end">{cut(row.label, table.call - 1)}</Text></Box>
+                {table.agent > 0 && (
+                  <Box width={table.agent}><Text wrap="truncate-end" dimColor={row.agent === null}>{cut(row.agent ?? 'main', table.agent - 1)}</Text></Box>
+                )}
+                <Box width={COLUMNS.tokens}><Text dimColor>{tokenText(row.tokensIn)}</Text></Box>
+                <Box width={COLUMNS.tokens}><Text dimColor>{tokenText(row.tokensOut)}</Text></Box>
                 <Box width={COLUMNS.took}>
                   <Text color={row.durationMs === null ? undefined : tookColor(row.durationMs)} dimColor={row.durationMs === null}>
                     {took(row.durationMs)}

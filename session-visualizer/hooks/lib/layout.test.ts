@@ -280,7 +280,7 @@ test('sibling subagents sit side by side under their parent while they fit its w
     for (const hub of drawn.hubs.filter(one => one.id !== 'main')) {
       expect(Math.abs(hub.x - parent.x) + hub.r).toBeLessThan(ring)
     }
-    expect(widthOf(drawn)).toBeLessThan(widthOf(mainAlone(files)) + 2 * parent.r * GEOMETRY.ringRoom)
+    expect(widthOf(drawn)).toBeLessThan(widthOf(mainAlone(files)) + 2 * parent.r * GEOMETRY.ringReach)
     expect(overlaps(drawn)).toEqual([])
   }
 })

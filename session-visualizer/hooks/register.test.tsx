@@ -120,7 +120,7 @@ test('a thrown recording error never reaches the session', async ($, on) => {
   world(on)
   // A saved model that is not a model: recording from it throws.
   on('state.get', { key: 'model' }, () => ({
-    value: { value: { shape: 'model-3', value: { hubs: 7, inFlight: {}, maxNodes: 300, agents: [], log: [] } }, version: 1 },
+    value: { value: { shape: 'model-4', value: { hubs: 7, inFlight: {}, maxNodes: 300, agents: [], log: [] } }, version: 1 },
   }))
   const answer = { result: { stdout: 'fine', stderr: '', interrupted: false } }
   on('tool.call', () => answer)
@@ -177,6 +177,7 @@ test('a run that reaches the shortest timeout in the settings is listed as timed
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await viz($, '')
 
+  await viz($, 'hooks on')
   await $.classic.Stop({ stop_hook_active: false })
   await clock.advance(1_500)
 
@@ -192,7 +193,69 @@ test('a run that reaches the shortest timeout in the settings is listed as timed
   await ui.unmount()
 })
 
-test('/session-viz demo fills both Hooks lists, the timed-out run first', async ($, on) => {
+test('the two Hooks lists are hidden until /session-viz hooks shows them; then the timed-out run is first', async ($, on) => {
+  const { clock } = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, 'demo')
+  await clock.advance(12_500)
+
+  const textsNow = async () => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+    await ui.unmount()
+
+    return texts
+  }
+  // The call table is always there; the lists are not.
+  const hidden = await textsNow()
+  expect(hidden).toContain('Call')
+  expect(hidden).not.toContain('Slowest hook runs')
+  expect(hidden).not.toContain('Hook events')
+
+  await viz($, 'hooks on')
+  await clock.advance(1_500)
+  const texts = await textsNow()
+  const first = texts.indexOf('Slowest hook runs')
+  expect(first >= 0).toBe(true)
+  expect(texts.indexOf('Hook events') > first).toBe(true)
+  expect(texts[texts.indexOf('Result', first) + 2]).toBe('PreToolUse')
+  expect(texts).toContain('timed out')
+
+  await viz($, 'hooks off')
+  await clock.advance(1_500)
+  expect(await textsNow()).not.toContain('Slowest hook runs')
+})
+
+test('the demo draws the session token total in the drawing, with its hover', async ($, on) => {
+  const { clock } = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, 'demo')
+  await clock.advance(12_500)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const svg = (await ui.findAll({ type: 'Svg' })).map(one => String(one.props.source)).join('')
+  await ui.unmount()
+  expect(svg).toMatch(/Tokens in [\d.]+[kM]? · out [\d.]+[kM]? · cache \d+%/)
+  expect(svg).toContain('Tokens this session')
+})
+
+test('the demo shows an allowed, an asked and a denied tool, and three models', async ($, on) => {
+  const { clock } = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, 'demo')
+  await clock.advance(13_000)
+
+  const svg = await drawingSource($)
+  expect(svg).toContain('WebFetch: 0 allowed, 0 asked, 1 denied')
+  expect(svg).toContain('Write: 0 allowed, 1 asked, 0 denied')
+  expect(svg).toContain('Bash: 1 allowed, 0 asked, 0 denied')
+  // Denied is red (hue 0), asked amber (hue 54); an allowed tool is not tinted.
+  expect(svg).toContain('fill:hsl(0 65% 48%)')
+  expect(svg).toContain('fill:hsl(54 65% 48%)')
+  expect(svg).toContain('claude-sonnet-5-5')
+})
+
+test('a Model row in the call table shows its tokens under In and Out; other rows show dashes', async ($, on) => {
   const { clock } = world(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await viz($, 'demo')
@@ -200,12 +263,186 @@ test('/session-viz demo fills both Hooks lists, the timed-out run first', async 
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
-  const first = texts.indexOf('Slowest hook runs')
-  expect(first >= 0).toBe(true)
-  expect(texts.indexOf('Hook events') > first).toBe(true)
-  expect(texts[texts.indexOf('Result', first) + 2]).toBe('PreToolUse')
-  expect(texts).toContain('timed out')
   await ui.unmount()
+  expect(texts).toContain('In')
+  expect(texts).toContain('Out')
+  // A count such as 2.4k or 700 is listed for a model request, and a dash for the rest.
+  expect(texts.some(one => /^\d+(\.\d)?k$/.test(one))).toBe(true)
+  expect(texts).toContain('–')
+})
+
+test('a narrow pane drops the Agent, then the Time column, and cuts a long name instead of letting it push its neighbours', async ($, on) => {
+  const { clock } = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, 'demo')
+  await clock.advance(12_500)
+
+  const headers = async (columns: number): Promise<string[]> => {
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns }, surface: 'desktop' })
+    const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+    await ui.unmount()
+    return texts.slice(0, 8)
+  }
+  expect(await headers(80)).toEqual(['Time', 'Lane', 'Call', 'Agent', 'In', 'Out', 'Took', 'Result'])
+  // Narrower, the Agent column shrinks (its names are cut) before it goes.
+  expect(await headers(70)).toEqual(expect.arrayContaining(['Time', 'Lane', 'Call', 'Agent']))
+  // Narrower still it is gone and Time stays; then Time goes too.
+  expect(await headers(62)).not.toContain('Agent')
+  expect(await headers(62)).toContain('Time')
+  expect(await headers(50)).not.toContain('Time')
+})
+
+// ---- Model use and permission checks (Phase 4b) ----------------------------------
+
+const STEP_INPUT = { turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 3 } as const
+const STEP_RESPONSE = {
+  turnId: 't1',
+  index: 0,
+  answer: 'hi',
+  toolUses: [],
+  stopReason: 'end_turn',
+  usage: {
+    input_tokens: 100,
+    output_tokens: 50,
+    cache_read_input_tokens: 900,
+    cache_creation_input_tokens: 0,
+    model: 'claude-opus-5-5',
+  },
+} as const
+
+// Runs one model request through the engine to its end, returning the
+// chunks it yielded and the response it returned.
+async function runStep($: Engine, input: Parameters<Engine['turn']['step']>[0] = STEP_INPUT) {
+  const stream = $.turn.step(input)
+  const chunks: unknown[] = []
+  for (;;) {
+    const next = await stream.next()
+    if (next.done === true) return { chunks, response: next.value }
+    chunks.push(next.value)
+  }
+}
+
+// What the drawing's SVG says, once the pane is mounted.
+async function drawingSource($: Engine): Promise<string> {
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const drawing = (await ui.findAll({ type: 'Svg' })).find(one => String(one.props.alt).startsWith('The Viz:'))
+  const source = String(drawing?.props.source)
+  await ui.unmount()
+
+  return source
+}
+
+test('the plate keeps one size from the first Node to the 200th: the view box never changes while Nodes arrive', async ($, on) => {
+  const { clock } = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, 'demo nodes')
+  const sizes = new Set<string>()
+  for (let t = 0; t < 4_500; t += 250) {
+    await clock.advance(250)
+    const source = await drawingSource($)
+    const box = /viewBox="([^"]+)"/.exec(source)?.[1]
+    // The width and height only: where the view starts follows the same ring.
+    if (box !== undefined) sizes.add(box.split(' ').slice(2).map(one => Number(one).toFixed(1)).join(' '))
+  }
+  expect([...sizes]).toHaveLength(1)
+})
+
+test('a model request passes through unchanged: the same event goes down, the same chunks and response come back', async ($, on) => {
+  world(on)
+  const seen: unknown[] = []
+  const chunk = { kind: 'text', index: 0, text: 'hi' }
+  on('turn.step', async function* (_, e) {
+    seen.push(e)
+    yield chunk as never
+    return STEP_RESPONSE as never
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, '')
+
+  const { chunks, response } = await runStep($)
+
+  expect(seen).toHaveLength(1)
+  expect(seen[0]).toEqual(expect.objectContaining({ model: 'claude-opus-5-5', messageCount: 3 }))
+  expect(chunks).toEqual([chunk])
+  expect(response).toEqual(STEP_RESPONSE)
+})
+
+test('a thrown recording error in the step hook never reaches the session', async ($, on) => {
+  world(on)
+  // A saved record that is not a record: recording from it throws.
+  on('state.get', { key: 'models' }, () => ({
+    value: { value: { shape: 'models-1', value: { models: {}, totals: null } }, version: 1 },
+  }))
+  on('turn.step', async function* () {
+    return STEP_RESPONSE as never
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const { response } = await runStep($)
+
+  expect(response).toEqual(STEP_RESPONSE)
+  expect(stat(await viz($, 'stats'), 'recording errors') >= 1).toBe(true)
+})
+
+test('a model request fills its Node, its hover and the self-meter, and a step with no usage counts with no tokens', async ($, on) => {
+  const { clock } = world(on)
+  let answer: unknown = STEP_RESPONSE
+  on('turn.step', async function* () {
+    return answer as never
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, '')
+
+  await runStep($)
+  answer = { ...STEP_RESPONSE, index: 1, usage: null, stopReason: null }
+  await runStep($, { ...STEP_INPUT, index: 1 })
+  await clock.advance(3_000)
+
+  const source = await drawingSource($)
+  expect(source).toContain('claude-opus-5-5: 2 requests; in 100, out 50')
+  const text = await viz($, 'stats')
+  expect(stat(text, 'model requests')).toBe(2)
+  expect(stat(text, 'tokens', 0)).toBe(100)
+  expect(stat(text, 'tokens', 1)).toBe(50)
+})
+
+test('a permission check passes through unchanged, allow or ask or deny, and fills its tool Node and the self-meter', async ($, on) => {
+  const { clock } = world(on)
+  const verdicts = [
+    { decision: 'allow' },
+    { decision: 'ask', reason: 'needs you' },
+    { decision: 'deny', reason: 'no way', rule: 'Bash(rm:*)' },
+  ] as const
+  let at = 0
+  on('tool.check', () => verdicts[at++ % verdicts.length] as never)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, '')
+
+  const got = [
+    await $.tool.check({ tool: 'Bash', input: { command: 'ls' } }),
+    await $.tool.check({ tool: 'Bash', input: { command: 'ls' } }),
+    await $.tool.check({ tool: 'Bash', input: { command: 'rm x' } }),
+  ]
+  await clock.advance(3_000)
+
+  expect(got).toEqual([...verdicts])
+  const drawn = await drawingSource($)
+  expect(drawn).toContain('Bash: 1 allowed, 1 asked, 1 denied')
+  // A tool that was denied once is tinted red (hue 0).
+  expect(drawn).toContain('fill:hsl(0 65% 48%)')
+  expect(stat(await viz($, 'stats'), 'permission checks')).toBe(3)
+})
+
+test('a thrown recording error in the permission hook never reaches the session', async ($, on) => {
+  world(on)
+  on('state.get', { key: 'perms' }, () => ({
+    value: { value: { shape: 'perms-1', value: { tools: null } }, version: 1 },
+  }))
+  on('tool.check', () => ({ decision: 'deny', reason: 'no' }) as never)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  expect(await $.tool.check({ tool: 'Bash', input: {} })).toEqual({ decision: 'deny', reason: 'no' })
+  expect(stat(await viz($, 'stats'), 'recording errors') >= 1).toBe(true)
 })
 
 // ---- The pane ------------------------------------------------------------------
@@ -379,8 +616,9 @@ test('with the pane closed nothing is drawn, though every Activity is still coll
   const text = await viz($, 'stats')
   console.log(`--- closed ---\n${text}`)
 
-  // Each call is two events of its own, and the PreToolUse it raises is two more.
-  expect(stat(text, 'events/s', 2)).toBe(800)
+  // Each call is two events of its own, the PreToolUse it raises is two more,
+  // and so is the permission check (`tool.check`) it raises.
+  expect(stat(text, 'events/s', 2)).toBe(1_200)
   expect(stat(text, 'redraws/s', 3)).toBe(0)
 })
 
@@ -463,6 +701,7 @@ test('/session-viz reset clears the pane back to empty and stops a running demo;
   await ui.unmount()
 
   // A new call after the reset is drawn and listed as usual.
+  await viz($, 'hooks on')
   await $.tool.call({ tool: 'Bash', command: 'git status' })
   await advanceTo(clock, 22_000)
   const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -471,16 +710,18 @@ test('/session-viz reset clears the pane back to empty and stops a running demo;
   // The Hooks lists come after the call table; the call's own PreToolUse is in them.
   expect(all).toContain('Hook events')
   expect(all).toContain('PreToolUse')
-  const rows = all.slice(0, 12)
+  const rows = all.slice(0, 16)
   // The header, then that one call alone: nothing from before the reset.
   // The time is the mocked clock plus a little real time, so it may read a ms or two.
-  expect(rows.slice(7, 10)).toEqual(['Shell', 'git', 'main'])
-  expect(rows[10]).toMatch(/^\d ms$/)
-  expect(rows[11]).toBe('ok')
+  expect(rows.slice(9, 12)).toEqual(['Shell', 'git', 'main'])
+  // A tool call has no tokens of its own: a dash under In and Out.
+  expect(rows.slice(12, 14)).toEqual(['–', '–'])
+  expect(rows[14]).toMatch(/^\d ms$/)
+  expect(rows[15]).toBe('ok')
   // A quick call's time and its ok are both green.
   const cells = await after.findAll({ type: 'Text' })
-  expect(cells[10]?.props.color).toBe(OK_COLOR)
-  expect(cells[11]?.props.color).toBe(OK_COLOR)
+  expect(cells[14]?.props.color).toBe(OK_COLOR)
+  expect(cells[15]?.props.color).toBe(OK_COLOR)
   await after.unmount()
 })
 

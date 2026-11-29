@@ -30,6 +30,19 @@ export function tookColor(ms: number): string {
   return TOOK_SCALE[Math.round(t * (TOOK_SCALE.length - 1))] ?? ERROR_COLOR
 }
 
+// A token count for the In and Out columns: `999`, `1.2k`, `84k`, `1.2M`; a
+// dash where a row has no count (a tool call has no tokens of its own).
+export function tokenText(count: number | null | undefined): string {
+  if (count === null || count === undefined || !Number.isFinite(count) || count < 0) return '–'
+  if (count < 1_000) return String(Math.round(count))
+  const k = count / 1_000
+  const thousands = k < 10 ? Number(k.toFixed(1)) : Math.round(k)
+  if (thousands < 1_000) return `${thousands}k`
+  const m = count / 1_000_000
+
+  return `${m < 10 ? Number(m.toFixed(1)) : Math.round(m)}M`
+}
+
 // The same scale for a share of a limit used (0 to 1): a hook that used a tenth
 // of its limit is green, one at its limit is red.
 export function heatColor(heat: number): string {

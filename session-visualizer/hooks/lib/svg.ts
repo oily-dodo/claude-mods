@@ -19,10 +19,10 @@ export type Svg =
 // Starting values, tuned at the prototype review. Warm, to sit in the app's
 // brown theme.
 export const PALETTE = {
-  // Filled behind everything, so a drawing hides whatever lies beneath it.
-  // The desktop showed the pane as #231914, and shifts what it is given by
-  // about (-2, -1, 0), so this is drawn as the pane's own colour.
-  background: '#251a14',
+  // The drawing's own solid backdrop, and the halo behind names. A warm
+  // charcoal: neither the black nor the brown of any theme. Every drawing
+  // paints it, which is what hides the drawings stacked under the newest.
+  background: '#2b2927',
   // The outer ring, and the floor disc inside it.
   strand: '#a8896b',
   floor: '#4a3526',
@@ -57,11 +57,11 @@ export const PALETTE = {
 }
 
 // The same, for the app's light mode: warm paper and darker ink. The drawing
-// carries both and follows the app (see `themeStyle`). The background is the
-// pane's own light colour (measured from a screenshot, the Fall theme), so the
-// drawing sits in the pane without a visible card.
+// carries both and follows the app (see `themeStyle`). The background is a
+// muted off-white going into beige, neither the white nor the cream of any
+// theme.
 export const LIGHT_PALETTE: typeof PALETTE = {
-  background: '#f6ead3',
+  background: '#f4eee3',
   strand: '#a07f5e',
   floor: '#e2cba8',
   thread: '#5b4231',
@@ -553,7 +553,7 @@ function themeVars(palette: typeof PALETTE): string {
 // `fade`).
 export function themeStyle(dark: typeof PALETTE = PALETTE, light: typeof PALETTE = LIGHT_PALETTE): string {
   const classes =
-    '.pn{fill:Canvas}.bg{fill:var(--bg)}.st{stroke:var(--strand)}.th{stroke:var(--thread)}.sh{fill:var(--shadow)}' +
+    '.pn{fill:var(--bg)}.bg{fill:var(--bg)}.st{stroke:var(--strand)}.th{stroke:var(--thread)}.sh{fill:var(--shadow)}' +
     LANES.map((_, i) => `.c${i}{color:var(--l${i})}`).join('')
   return `svg{${themeVars(dark)}}@media (prefers-color-scheme:light){svg{${themeVars(light)}}}${classes}`
 }
@@ -1104,10 +1104,10 @@ export function buildSvg(
     // until it loads, so the latest few are stacked and each must hide the ones
     // under it: left transparent, their floors, halos and names add up (the
     // pane darkens while drawings arrive and lightens as they settle) and the
-    // old ones ghost through the new. It is painted in the page's own canvas
-    // colour (`.pn`), not a palette colour, so it is the pane's colour with no
-    // theme and never a brown or cream block. Far past the view, so it is still
-    // covered while the view zooms.
+    // old ones ghost through the new. It is painted in the palette's muted
+    // background (`.pn`): the pane's own colour cannot be read, and the system
+    // canvas colour is pure white or black on a themed pane. Far past the view,
+    // so it is still covered while the view zooms.
     (zoom === null
       ? `<rect x="${n(left)}" y="${n(minY - MARGIN)}" width="${n(width)}" height="${n(height)}" class="pn"/>`
       : `<rect x="-1e5" y="-1e5" width="2e5" height="2e5" class="pn"/>`) +

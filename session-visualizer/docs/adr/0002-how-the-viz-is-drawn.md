@@ -52,6 +52,12 @@ are ordinary pane `Text` under the drawing. The drawing itself is a stack of
 - Recent scenes are kept under the new one, up to 3 deep, oldest first and each
   opaque, and dropped 600 ms after the last new one. This hides the blank load
   of each new frame.
+- Each scene paints a solid backdrop in the palette's own muted colour (warm
+  charcoal, or off-white going into beige), not the pane's, which the mod
+  cannot read: the system `Canvas` colour was tried and is pure white or black
+  on any themed pane. Left see-through, the stacked scenes add up (the pane
+  darkens while scenes arrive and lightens as they settle) and ghost through
+  each other.
 - Colour is by class and CSS custom properties (`var()`), switched under
   `@media (prefers-color-scheme: light)`, so the drawing follows the app's mode.
   Element `style` attributes are left to the animations.

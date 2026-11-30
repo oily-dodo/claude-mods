@@ -39,7 +39,17 @@ import { PULSE, createPulses, play, request } from './lib/pulses'
 import type { PulseState } from './lib/pulses'
 import { PALETTE, SVG_LIMIT, VIEW, buildPulseSvg, buildSvg, ringCentre, ringRadius, unionBounds, viewBounds } from './lib/svg'
 import type { Reveal } from './lib/svg'
-import { ERROR_COLOR, OK_COLOR, heatColor, tokenText, tookColor } from './lib/table'
+import {
+  ERROR_COLOR,
+  EVENT_COLUMNS,
+  HOOK_COLUMNS,
+  OK_COLOR,
+  eventColumns,
+  heatColor,
+  runColumns,
+  tokenText,
+  tookColor,
+} from './lib/table'
 import {
   createBook,
   eventRows,
@@ -704,10 +714,6 @@ function settle($: Host, after = TIMING.settleMs): void {
 // name takes what is left).
 const COLUMNS = { time: 9, lane: 12, agent: 16, tokens: 6, took: 8, result: 8 }
 
-// The columns of the two Hooks lists (the event takes what is left).
-const HOOK_COLUMNS = { time: 9, forWhat: 12, took: 9, limit: 8, result: 10 }
-const EVENT_COLUMNS = { runs: 7, slowest: 10, average: 10, timeouts: 10 }
-
 // The call table's columns for a pane `columns` wide: the Call column takes
 // what the others leave (a flexible one would let a long name push its
 // neighbours out of line). As the pane narrows, Call shrinks first, down to
@@ -1165,6 +1171,8 @@ export const register: Register = on => {
     // falls back to a 150 px tall box, so both sizes are named.
     const width = Math.max(100, Math.round(e.props.bodyColumns * DRAWING.pxPerColumn))
     const table = callColumns(e.props.bodyColumns)
+    const runs = runColumns(e.props.bodyColumns)
+    const events = eventColumns(e.props.bodyColumns)
 
     return (
       <Box flexDirection="column">
@@ -1271,24 +1279,30 @@ export const register: Register = on => {
           <Box flexDirection="column" marginTop={1}>
             <Text bold>Slowest hook runs</Text>
             <Box flexDirection="row">
-              <Box width={HOOK_COLUMNS.time}><Text dimColor bold>Time</Text></Box>
-              <Box flexGrow={1} flexShrink={1}><Text dimColor bold>Event</Text></Box>
-              <Box width={HOOK_COLUMNS.forWhat}><Text dimColor bold>For</Text></Box>
+              {runs.time && <Box width={HOOK_COLUMNS.time}><Text dimColor bold>Time</Text></Box>}
+              <Box width={runs.event}><Text dimColor bold>Event</Text></Box>
+              {runs.forWhat > 0 && <Box width={runs.forWhat}><Text dimColor bold>{cut('For', runs.forWhat - 1)}</Text></Box>}
               <Box width={HOOK_COLUMNS.took}><Text dimColor bold>Took</Text></Box>
-              <Box width={HOOK_COLUMNS.limit}><Text dimColor bold>Limit</Text></Box>
+              {runs.limit && <Box width={HOOK_COLUMNS.limit}><Text dimColor bold>Limit</Text></Box>}
               <Box width={HOOK_COLUMNS.result}><Text dimColor bold>Result</Text></Box>
             </Box>
             {frame.hookWorst.map(run => (
               <Box key={`hook-run-${run.id}`} flexDirection="row">
-                <Box width={HOOK_COLUMNS.time}><Text dimColor>{clockTime(run.at)}</Text></Box>
-                <Box flexGrow={1} flexShrink={1}>
-                  <Text wrap="truncate-end" color={run.outcome === 'timeout' ? ERROR_COLOR : undefined}>{run.event}</Text>
+                {runs.time && <Box width={HOOK_COLUMNS.time}><Text dimColor>{clockTime(run.at)}</Text></Box>}
+                <Box width={runs.event}>
+                  <Text wrap="truncate-end" color={run.outcome === 'timeout' ? ERROR_COLOR : undefined}>{cut(run.event, runs.event - 1)}</Text>
                 </Box>
-                <Box width={HOOK_COLUMNS.forWhat}><Text wrap="truncate-end" dimColor>{run.forWhat}</Text></Box>
+                {runs.forWhat > 0 && (
+                  <Box width={runs.forWhat}><Text wrap="truncate-end" dimColor>{cut(run.forWhat, runs.forWhat - 1)}</Text></Box>
+                )}
                 <Box width={HOOK_COLUMNS.took}>
-                  <Text color={run.limitMs === null ? undefined : heatColor(run.ms / run.limitMs)}>{took(run.ms)}</Text>
+                  <Text wrap="truncate-end" color={run.limitMs === null ? undefined : heatColor(run.ms / run.limitMs)}>{cut(took(run.ms), HOOK_COLUMNS.took - 1)}</Text>
                 </Box>
-                <Box width={HOOK_COLUMNS.limit}><Text dimColor>{run.limitMs === null ? 'none' : took(run.limitMs)}</Text></Box>
+                {runs.limit && (
+                  <Box width={HOOK_COLUMNS.limit}>
+                    <Text wrap="truncate-end" dimColor>{cut(run.limitMs === null ? 'none' : took(run.limitMs), HOOK_COLUMNS.limit - 1)}</Text>
+                  </Box>
+                )}
                 <Box width={HOOK_COLUMNS.result}>
                   <Text color={run.outcome === 'ok' ? OK_COLOR : ERROR_COLOR}>
                     {run.outcome === 'timeout' ? 'timed out' : run.outcome}
@@ -1303,20 +1317,26 @@ export const register: Register = on => {
           <Box flexDirection="column" marginTop={1}>
             <Text bold>Hook events</Text>
             <Box flexDirection="row">
-              <Box flexGrow={1} flexShrink={1}><Text dimColor bold>Event</Text></Box>
+              <Box width={events.event}><Text dimColor bold>Event</Text></Box>
               <Box width={EVENT_COLUMNS.runs}><Text dimColor bold>Runs</Text></Box>
-              <Box width={EVENT_COLUMNS.slowest}><Text dimColor bold>Slowest</Text></Box>
-              <Box width={EVENT_COLUMNS.average}><Text dimColor bold>Average</Text></Box>
+              {events.slowest && <Box width={EVENT_COLUMNS.slowest}><Text dimColor bold>Slowest</Text></Box>}
+              {events.average && <Box width={EVENT_COLUMNS.average}><Text dimColor bold>Average</Text></Box>}
               <Box width={EVENT_COLUMNS.timeouts}><Text dimColor bold>Timeouts</Text></Box>
             </Box>
             {frame.hookEvents.map(row => (
               <Box key={`hook-event-${row.event}`} flexDirection="row">
-                <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end">{row.event}</Text></Box>
-                <Box width={EVENT_COLUMNS.runs}><Text>{row.runs}</Text></Box>
-                <Box width={EVENT_COLUMNS.slowest}><Text>{took(row.slowestMs)}</Text></Box>
-                <Box width={EVENT_COLUMNS.average}><Text>{took(row.averageMs)}</Text></Box>
+                <Box width={events.event}><Text wrap="truncate-end">{cut(row.event, events.event - 1)}</Text></Box>
+                <Box width={EVENT_COLUMNS.runs}><Text wrap="truncate-end">{cut(String(row.runs), EVENT_COLUMNS.runs - 1)}</Text></Box>
+                {events.slowest && (
+                  <Box width={EVENT_COLUMNS.slowest}><Text wrap="truncate-end">{cut(took(row.slowestMs), EVENT_COLUMNS.slowest - 1)}</Text></Box>
+                )}
+                {events.average && (
+                  <Box width={EVENT_COLUMNS.average}><Text wrap="truncate-end">{cut(took(row.averageMs), EVENT_COLUMNS.average - 1)}</Text></Box>
+                )}
                 <Box width={EVENT_COLUMNS.timeouts}>
-                  <Text color={row.timeouts > 0 ? ERROR_COLOR : undefined} dimColor={row.timeouts === 0}>{row.timeouts}</Text>
+                  <Text wrap="truncate-end" color={row.timeouts > 0 ? ERROR_COLOR : undefined} dimColor={row.timeouts === 0}>
+                    {cut(String(row.timeouts), EVENT_COLUMNS.timeouts - 1)}
+                  </Text>
                 </Box>
               </Box>
             ))}

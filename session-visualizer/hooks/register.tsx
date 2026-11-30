@@ -417,8 +417,9 @@ function hookHeat(): Record<string, number> {
 }
 
 // The handler: what each hook (and each demo step) does with one Activity.
-// Pure work on the working copy and nothing awaited, so it is all the time a
-// hook adds, and that time is what the meter's p95 measures.
+// Pure work on the working copy and nothing awaited. The meter's p95 times this
+// step only: in a live session the permission tallies, the model cost and the
+// hook-run record are made by the hooks themselves, outside it.
 function ingest($: Host, change: Applied, at: number): void {
   const started = performance.now()
   try {

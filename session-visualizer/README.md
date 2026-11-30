@@ -68,22 +68,51 @@ The Permissions Lane counts every permission call, including ones that were
 allowed without asking. A Permissions Node turns amber once any call to that
 tool was asked about, and red once one was denied.
 
-## Known open questions
+## What is checked and what is open
 
-Not yet checked in a real session. `/session-viz stats` shows the numbers that
-answer them.
+Checked on 2026-11-30 against a real session in another project:
+`/session-viz stats` 37 minutes after the meter was reset, with no demo run (85
+permission checks, 65 model requests, 1,028 events).
 
-- Whether the permission check fires for calls that are allowed
-  automatically. If not, the Permissions Lane undercounts allowed calls.
-- Whether the turn-step event fires for subagents and fallback requests. If
-  not, the token total is incomplete.
-- Whether the mod waiting on that event delays the model's reply stream.
-- Whether the model name in a response differs from the one requested. An alias
-  may come back as a dated name, which would show one model as two Nodes.
+From the stats:
+
+- **Allow verdicts are recorded, not only asks.** 42 of the 85 checks returned
+  allow, 39 ask and 4 deny. The count cannot tell an automatic allow from a
+  re-check that returns allow after the person approved an ask, so it does not
+  settle whether calls the mode allows by itself are all counted. It also does
+  not show that every call is checked, since `stats` does not count tool calls.
+- **The Viz's own recording step is cheap.** The meter timed that step at 0.05 ms
+  at the 95th percentile over its last 512 events (budget 2 ms). It times the
+  step that records one start or end of an Activity. It does not time the
+  permission tallies, the model cost added up after a stream ends, hook-run
+  recording, redraws or the wait on the engine, so it is not the whole time the
+  mod adds to a call.
+
+Read from the code, not seen in a real session:
+
+- **The mod does not buffer or delay the reply stream's chunks.** The turn-step
+  hook passes the stream through untouched with `yield*`. It records the request's
+  start before the stream begins and its cost after the stream ends. This is not
+  a timing test with the mod switched off.
+- **A response that names the model differently does not add a Node.** A Model
+  Node is keyed by the name the request asked for. Two different requested names
+  for one model would still be two Nodes, and the counts in the hover follow the
+  name in the response.
+
+Still open:
+
+- Whether the turn-step event fires for subagents and fallback requests. If not,
+  the token total is incomplete. `stats` does not count subagents, so the checked
+  session cannot say. To test it, run one and look for a Model row in the call
+  table with an Agent other than `main`; the event does carry an agent id, which
+  suggests it does.
 - Whether the session cost carries tokens. The token hover shows no cost
   estimate.
+- Whether the engine's permission verdict carries a reason and a rule in a real
+  session. A tool's hover shows the last reason and rule when it does (cut to 80
+  characters); this has not been checked in a real session.
 
-Not built: the reason a permission was denied, and a cost estimate.
+Not built: a cost estimate.
 
 ## What it touches
 

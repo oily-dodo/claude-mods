@@ -55,12 +55,13 @@ Under the drawing:
 - **The call table:** the last 10 calls, with Time, Lane, Call, Agent, Took,
   In, Out and Result. Took runs from green to red (green up to 500 ms, red at
   5 s), and Result is green for ok and red for an error. In and Out are the
-  uncached input and output tokens of a model request. In a pane too narrow
-  for every column, the table keeps them all and scrolls sideways.
+  uncached input and output tokens of a model request. The table shrinks to
+  fit the pane (the Call and Agent columns give way first) and shows every
+  column down to about 65 columns wide; a narrower pane scrolls it sideways.
 - **The Hooks lists** (`/session-viz hooks on`): the five slowest hook runs
   with their limits, and a row per hook event with runs, slowest, average and
-  timeouts. A run that reaches its timeout is shown in red. Each list scrolls
-  sideways the same way.
+  timeouts. A run that reaches its timeout is shown in red. Each list shrinks
+  and then scrolls sideways the same way.
 - **A token total** in the top-left corner of the drawing, with a hover.
 
 The Permissions Lane counts every permission call, including ones that were

@@ -45,10 +45,10 @@ import {
   EVENT_COLUMNS,
   HOOK_COLUMNS,
   OK_COLOR,
-  callWidth,
+  callLayout,
   eventNameWidth,
   heatColor,
-  runEventWidth,
+  runLayout,
   tokenText,
   tookColor,
 } from './lib/table'
@@ -1150,8 +1150,8 @@ export const register: Register = on => {
     // The desktop draws an SVG at the pixel size it is given, and without one
     // falls back to a 150 px tall box, so both sizes are named.
     const width = Math.max(100, Math.round(e.props.bodyColumns * DRAWING.pxPerColumn))
-    const call = callWidth(e.props.bodyColumns)
-    const runEvent = runEventWidth(e.props.bodyColumns)
+    const calls = callLayout(e.props.bodyColumns)
+    const runs = runLayout(e.props.bodyColumns)
     const eventName = eventNameWidth(e.props.bodyColumns)
 
     return (
@@ -1214,16 +1214,17 @@ export const register: Register = on => {
         {/* The latest calls, newest first: what each was, which agent made
             it, how long it took and how it went. A subagent is told here, by
             name, while its calls ride the Hub's own Lanes above. Every column
-            stays; a pane too narrow for them scrolls the table sideways (each
-            table has its own scroller, below the drawing, so the drawing and
-            its hover are not touched). */}
+            stays; the columns shrink to fit the pane down to a floor, and a pane
+            narrower than that scrolls the table sideways (each table has its
+            own scroller, below the drawing, so the drawing and its hover are
+            not touched). */}
         {frame.log.length > 0 && (
           <Box flexDirection="column" marginTop={1} overflowX="scroll">
             <Box flexDirection="row">
               <Box width={CALL_COLUMNS.time}><Text dimColor bold>Time</Text></Box>
               <Box width={CALL_COLUMNS.lane}><Text dimColor bold>Lane</Text></Box>
-              <Box width={call}><Text dimColor bold>Call</Text></Box>
-              <Box width={CALL_COLUMNS.agent}><Text dimColor bold>Agent</Text></Box>
+              <Box width={calls.call}><Text dimColor bold>Call</Text></Box>
+              <Box width={calls.agent}><Text dimColor bold>Agent</Text></Box>
               <Box width={CALL_COLUMNS.tokens}><Text dimColor bold>In</Text></Box>
               <Box width={CALL_COLUMNS.tokens}><Text dimColor bold>Out</Text></Box>
               <Box width={CALL_COLUMNS.took}><Text dimColor bold>Took</Text></Box>
@@ -1233,9 +1234,9 @@ export const register: Register = on => {
               <Box key={`call-${row.id}`} flexDirection="row">
                 <Box width={CALL_COLUMNS.time}><Text dimColor>{clockTime(row.at)}</Text></Box>
                 <Box width={CALL_COLUMNS.lane}><Text>{row.lane}</Text></Box>
-                <Box width={call}><Text wrap="truncate-end">{cut(row.label, call - 1)}</Text></Box>
-                <Box width={CALL_COLUMNS.agent}>
-                  <Text wrap="truncate-end" dimColor={row.agent === null}>{cut(row.agent ?? 'main', CALL_COLUMNS.agent - 1)}</Text>
+                <Box width={calls.call}><Text wrap="truncate-end">{cut(row.label, calls.call - 1)}</Text></Box>
+                <Box width={calls.agent}>
+                  <Text wrap="truncate-end" dimColor={row.agent === null}>{cut(row.agent ?? 'main', calls.agent - 1)}</Text>
                 </Box>
                 <Box width={CALL_COLUMNS.tokens}><Text dimColor>{tokenText(row.tokensIn)}</Text></Box>
                 <Box width={CALL_COLUMNS.tokens}><Text dimColor>{tokenText(row.tokensOut)}</Text></Box>
@@ -1265,8 +1266,8 @@ export const register: Register = on => {
             <Box flexDirection="column" overflowX="scroll">
               <Box flexDirection="row">
                 <Box width={HOOK_COLUMNS.time}><Text dimColor bold>Time</Text></Box>
-                <Box width={runEvent}><Text dimColor bold>Event</Text></Box>
-                <Box width={HOOK_COLUMNS.forWhat}><Text dimColor bold>For</Text></Box>
+                <Box width={runs.event}><Text dimColor bold>Event</Text></Box>
+                <Box width={runs.forWhat}><Text dimColor bold>For</Text></Box>
                 <Box width={HOOK_COLUMNS.took}><Text dimColor bold>Took</Text></Box>
                 <Box width={HOOK_COLUMNS.limit}><Text dimColor bold>Limit</Text></Box>
                 <Box width={HOOK_COLUMNS.result}><Text dimColor bold>Result</Text></Box>
@@ -1274,11 +1275,11 @@ export const register: Register = on => {
               {frame.hookWorst.map(run => (
                 <Box key={`hook-run-${run.id}`} flexDirection="row">
                   <Box width={HOOK_COLUMNS.time}><Text dimColor>{clockTime(run.at)}</Text></Box>
-                  <Box width={runEvent}>
-                    <Text wrap="truncate-end" color={run.outcome === 'timeout' ? ERROR_COLOR : undefined}>{cut(run.event, runEvent - 1)}</Text>
+                  <Box width={runs.event}>
+                    <Text wrap="truncate-end" color={run.outcome === 'timeout' ? ERROR_COLOR : undefined}>{cut(run.event, runs.event - 1)}</Text>
                   </Box>
-                  <Box width={HOOK_COLUMNS.forWhat}>
-                    <Text wrap="truncate-end" dimColor>{cut(run.forWhat, HOOK_COLUMNS.forWhat - 1)}</Text>
+                  <Box width={runs.forWhat}>
+                    <Text wrap="truncate-end" dimColor>{cut(run.forWhat, runs.forWhat - 1)}</Text>
                   </Box>
                   <Box width={HOOK_COLUMNS.took}>
                     <Text wrap="truncate-end" color={run.limitMs === null ? undefined : heatColor(run.ms / run.limitMs)}>{cut(took(run.ms), HOOK_COLUMNS.took - 1)}</Text>

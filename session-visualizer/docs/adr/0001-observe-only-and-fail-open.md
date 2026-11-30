@@ -1,6 +1,6 @@
 # ADR-0001: The mod only observes and never changes the session
 
-Status: Proposed
+Status: Accepted
 Owner: svilotti-od
 Date: 2026-11-26
 Links: [glossary](../glossary/GLOSSARY.md)

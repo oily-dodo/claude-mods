@@ -226,47 +226,6 @@ test('the two Hooks lists are hidden until /session-viz hooks shows them; then t
   expect(await textsNow()).not.toContain('Slowest hook runs')
 })
 
-test('a narrow pane collapses the columns of both Hooks lists in order, and cuts a long event name to its column', async ($, on) => {
-  const { clock } = world(on)
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await viz($, 'demo')
-  await viz($, 'hooks on')
-  await clock.advance(12_500)
-
-  // The header cells of each list, in the order they are drawn, at a pane width.
-  const RUN_HEADERS = ['Time', 'Event', 'For', 'Took', 'Limit', 'Result']
-  const EVENT_HEADERS = ['Event', 'Runs', 'Slowest', 'Average', 'Timeouts']
-  const listsAt = async (columns: number) => {
-    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns }, surface: 'desktop' })
-    const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
-    await ui.unmount()
-    const runs = texts.indexOf('Slowest hook runs')
-    const events = texts.indexOf('Hook events')
-    expect(runs >= 0 && events > runs).toBe(true)
-
-    return {
-      runs: texts.slice(runs + 1, events).filter(one => RUN_HEADERS.includes(one)),
-      events: texts.slice(events + 1).filter(one => EVENT_HEADERS.includes(one)),
-      texts,
-    }
-  }
-
-  const wide = await listsAt(120)
-  expect(wide.runs).toEqual(RUN_HEADERS)
-  expect(wide.events).toEqual(EVENT_HEADERS)
-  // Narrower, For goes first, then Time, then Limit; Average goes, then Slowest.
-  expect((await listsAt(50)).runs).toEqual(['Time', 'Event', 'Took', 'Limit', 'Result'])
-  expect((await listsAt(45)).runs).toEqual(['Event', 'Took', 'Limit', 'Result'])
-  expect((await listsAt(35)).runs).toEqual(['Event', 'Took', 'Result'])
-  expect((await listsAt(45)).events).toEqual(['Event', 'Runs', 'Slowest', 'Timeouts'])
-  expect((await listsAt(35)).events).toEqual(['Event', 'Runs', 'Timeouts'])
-
-  // No cell is longer than its column, so none can push the cells after it out of line.
-  const narrow = await listsAt(45)
-  const events = narrow.texts.slice(narrow.texts.indexOf('Hook events'))
-  expect(events.every(one => one.length <= 17)).toBe(true)
-})
-
 test('the demo draws the session token total in the drawing, with its hover', async ($, on) => {
   const { clock } = world(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -312,25 +271,60 @@ test('a Model row in the call table shows its tokens under In and Out; other row
   expect(texts).toContain('–')
 })
 
-test('a narrow pane drops the Agent, then the Time column, and cuts a long name instead of letting it push its neighbours', async ($, on) => {
+
+type Node = { type: string; props: Record<string, unknown>; text?: string; children?: unknown[] }
+// Whether a node, or anything under it, is an Svg.
+const holdsSvg = (node: unknown): boolean => {
+  if (typeof node !== 'object' || node === null) return false
+  const one = node as Node
+
+  return one.type === 'Svg' || (one.children ?? []).some(holdsSvg)
+}
+
+test('a narrow pane keeps every column of the three tables and scrolls each sideways, leaving the drawing alone', async ($, on) => {
   const { clock } = world(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await viz($, 'demo')
+  await viz($, 'hooks on')
   await clock.advance(12_500)
 
-  const headers = async (columns: number): Promise<string[]> => {
+  const CALL_HEADERS = ['Time', 'Lane', 'Call', 'Agent', 'In', 'Out', 'Took', 'Result']
+  const RUN_HEADERS = ['Time', 'Event', 'For', 'Took', 'Limit', 'Result']
+  const EVENT_HEADERS = ['Event', 'Runs', 'Slowest', 'Average', 'Timeouts']
+  const paneAt = async (columns: number) => {
     const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns }, surface: 'desktop' })
     const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+    const boxes = (await ui.findAll({ type: 'Box' })) as Node[]
     await ui.unmount()
-    return texts.slice(0, 8)
+    const runs = texts.indexOf('Slowest hook runs')
+    const events = texts.indexOf('Hook events')
+    expect(runs >= 0 && events > runs).toBe(true)
+
+    return {
+      call: texts.slice(0, runs).filter(one => CALL_HEADERS.includes(one)).slice(0, CALL_HEADERS.length),
+      runs: texts.slice(runs + 1, events).filter(one => RUN_HEADERS.includes(one)),
+      events: texts.slice(events + 1).filter(one => EVENT_HEADERS.includes(one)),
+      scrollers: boxes.filter(one => one.props.overflowX === 'scroll'),
+      texts,
+    }
   }
-  expect(await headers(80)).toEqual(['Time', 'Lane', 'Call', 'Agent', 'In', 'Out', 'Took', 'Result'])
-  // Narrower, the Agent column shrinks (its names are cut) before it goes.
-  expect(await headers(70)).toEqual(expect.arrayContaining(['Time', 'Lane', 'Call', 'Agent']))
-  // Narrower still it is gone and Time stays; then Time goes too.
-  expect(await headers(62)).not.toContain('Agent')
-  expect(await headers(62)).toContain('Time')
-  expect(await headers(50)).not.toContain('Time')
+
+  // Wide or very narrow, nothing is dropped: each table has all its columns.
+  for (const columns of [120, 80, 45, 32]) {
+    const pane = await paneAt(columns)
+    expect(pane.call).toEqual(CALL_HEADERS)
+    expect(pane.runs).toEqual(RUN_HEADERS)
+    expect(pane.events).toEqual(EVENT_HEADERS)
+    // One scroller for each of the three tables, and none holds the drawing,
+    // so the drawing and its hover are untouched.
+    expect(pane.scrollers).toHaveLength(3)
+    expect(pane.scrollers.some(holdsSvg)).toBe(false)
+  }
+
+  // A long event name is cut to its column, which has a floor, in the narrowest pane too.
+  const narrow = await paneAt(32)
+  const events = narrow.texts.slice(narrow.texts.indexOf('Hook events'))
+  expect(events.every(one => one.length <= 17)).toBe(true)
 })
 
 // ---- Model use and permission checks (Phase 4b) ----------------------------------

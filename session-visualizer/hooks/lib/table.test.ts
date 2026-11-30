@@ -1,16 +1,18 @@
 import { expect, test } from 'claude-code/testing'
 
 import {
+  CALL_COLUMNS,
+  CALL_MIN,
   ERROR_COLOR,
   EVENT_COLUMNS,
   EVENT_MIN,
-  FOR_MIN,
   HOOK_COLUMNS,
   OK_COLOR,
   TOOK_SCALE,
-  eventColumns,
+  callWidth,
+  eventNameWidth,
   heatColor,
-  runColumns,
+  runEventWidth,
   tokenText,
   tookColor,
 } from './table'
@@ -65,95 +67,53 @@ test('heatColor runs the same scale over a share of a limit, held to 0..1', () =
   expect(heatColor(-1)).toBe(OK_COLOR)
 })
 
-// ---- The two Hooks lists' columns ------------------------------------------------
+// ---- The three tables' columns ---------------------------------------------------
 
-// The cells the "Slowest hook runs" list lays out in a pane `columns` wide.
-const runCells = (columns: number): number => {
-  const c = runColumns(columns)
+// The cells one row of each table lays out in a pane `columns` wide.
+const callCells = (columns: number): number =>
+  CALL_COLUMNS.time + CALL_COLUMNS.lane + callWidth(columns) + CALL_COLUMNS.agent + 2 * CALL_COLUMNS.tokens + CALL_COLUMNS.took + CALL_COLUMNS.result
+const runCells = (columns: number): number =>
+  HOOK_COLUMNS.time + runEventWidth(columns) + HOOK_COLUMNS.forWhat + HOOK_COLUMNS.took + HOOK_COLUMNS.limit + HOOK_COLUMNS.result
+const eventCells = (columns: number): number =>
+  eventNameWidth(columns) + EVENT_COLUMNS.runs + EVENT_COLUMNS.slowest + EVENT_COLUMNS.average + EVENT_COLUMNS.timeouts
 
-  return (
-    (c.time ? HOOK_COLUMNS.time : 0) +
-    c.event +
-    c.forWhat +
-    HOOK_COLUMNS.took +
-    (c.limit ? HOOK_COLUMNS.limit : 0) +
-    HOOK_COLUMNS.result
-  )
-}
-
-const eventCells = (columns: number): number => {
-  const c = eventColumns(columns)
-
-  return (
-    c.event +
-    EVENT_COLUMNS.runs +
-    (c.slowest ? EVENT_COLUMNS.slowest : 0) +
-    (c.average ? EVENT_COLUMNS.average : 0) +
-    EVENT_COLUMNS.timeouts
-  )
-}
-
-test('the Hooks lists use exactly the room they have, so no row can push its neighbours out of line', () => {
-  // From a wide pane down to one so narrow that only the always-kept columns fit.
-  for (let columns = 60; columns <= 200; columns += 1) {
+test('in a pane wide enough, each table fills it exactly: the name column takes what the others leave', () => {
+  for (const columns of [100, 120, 160, 200]) {
+    expect(callCells(columns)).toBe(columns - 1)
     expect(runCells(columns)).toBe(columns - 1)
     expect(eventCells(columns)).toBe(columns - 1)
   }
 })
 
-test('the runs list shrinks Event first, then For, then drops For, Time and Limit in that order', () => {
-  const wide = runColumns(160)
-  expect(wide).toEqual({ limit: true, time: true, forWhat: HOOK_COLUMNS.forWhat, event: 160 - 1 - 48 })
-
-  // Event stops at its minimum before For starts to shrink.
-  const fits = HOOK_COLUMNS.took + HOOK_COLUMNS.result + HOOK_COLUMNS.limit + HOOK_COLUMNS.time + 1
-  expect(runColumns(fits + EVENT_MIN + HOOK_COLUMNS.forWhat)).toMatchObject({ forWhat: HOOK_COLUMNS.forWhat, event: EVENT_MIN })
-  const shrunk = runColumns(fits + EVENT_MIN + FOR_MIN + 2)
-  expect(shrunk).toMatchObject({ time: true, limit: true, forWhat: FOR_MIN + 2, event: EVENT_MIN })
-
-  // Then For goes, then Time, then Limit.
-  const noFor = runColumns(fits + EVENT_MIN + FOR_MIN - 1)
-  expect(noFor).toMatchObject({ forWhat: 0, time: true, limit: true })
-  const noTime = runColumns(fits + EVENT_MIN - 1)
-  expect(noTime).toMatchObject({ forWhat: 0, time: false, limit: true })
-  const noLimit = runColumns(fits - HOOK_COLUMNS.time + EVENT_MIN - 1)
-  expect(noLimit).toMatchObject({ forWhat: 0, time: false, limit: false })
+test('in a pane too narrow, the name column stops at its minimum and the table is wider than the pane (it scrolls)', () => {
+  for (const columns of [0, 20, 32, 45, 55]) {
+    expect(callWidth(columns)).toBe(CALL_MIN)
+    expect(runEventWidth(columns)).toBe(EVENT_MIN)
+    expect(eventNameWidth(columns)).toBe(EVENT_MIN)
+  }
+  expect(callCells(32)).toBeGreaterThan(32)
+  expect(runCells(32)).toBeGreaterThan(32)
+  expect(eventCells(32)).toBeGreaterThan(32)
 })
 
-test('narrowing the pane only ever takes columns away: none comes back at a smaller width', () => {
-  let was = runColumns(200)
-  let wasEvents = eventColumns(200)
-  for (let columns = 199; columns >= 20; columns -= 1) {
-    const now = runColumns(columns)
-    expect(now.limit && !was.limit).toBe(false)
-    expect(now.time && !was.time).toBe(false)
-    expect(now.forWhat > 0 && was.forWhat === 0).toBe(false)
-    const nowEvents = eventColumns(columns)
-    expect(nowEvents.slowest && !wasEvents.slowest).toBe(false)
-    expect(nowEvents.average && !wasEvents.average).toBe(false)
-    was = now
-    wasEvents = nowEvents
+test('the name column never shrinks as the pane widens, and no column ever goes to zero', () => {
+  let call = 0
+  let run = 0
+  let event = 0
+  for (let columns = 0; columns <= 200; columns += 1) {
+    expect(callWidth(columns)).toBeGreaterThanOrEqual(call)
+    expect(runEventWidth(columns)).toBeGreaterThanOrEqual(run)
+    expect(eventNameWidth(columns)).toBeGreaterThanOrEqual(event)
+    call = callWidth(columns)
+    run = runEventWidth(columns)
+    event = eventNameWidth(columns)
+  }
+  for (const width of [...Object.values(CALL_COLUMNS), ...Object.values(HOOK_COLUMNS), ...Object.values(EVENT_COLUMNS)]) {
+    expect(width).toBeGreaterThan(0)
   }
 })
 
-test('the events list drops Average, then Slowest, and keeps Runs and Timeouts', () => {
-  expect(eventColumns(160)).toEqual({ slowest: true, average: true, event: 160 - 1 - 37 })
-  const fixed = EVENT_COLUMNS.runs + EVENT_COLUMNS.timeouts + 1
-  expect(eventColumns(fixed + EVENT_COLUMNS.slowest + EVENT_COLUMNS.average + EVENT_MIN)).toMatchObject({
-    slowest: true,
-    average: true,
-    event: EVENT_MIN,
-  })
-  expect(eventColumns(fixed + EVENT_COLUMNS.slowest + EVENT_COLUMNS.average + EVENT_MIN - 1)).toMatchObject({
-    slowest: true,
-    average: false,
-  })
-  expect(eventColumns(fixed + EVENT_COLUMNS.slowest + EVENT_MIN - 1)).toMatchObject({ slowest: false, average: false })
-})
-
-test('in a pane too narrow for any list the Event column keeps a floor instead of going to zero or below', () => {
-  for (const columns of [0, 10, 25, 30]) {
-    expect(runColumns(columns).event).toBeGreaterThanOrEqual(6)
-    expect(eventColumns(columns).event).toBeGreaterThanOrEqual(6)
-  }
+test('the minimum Event width holds the longest event name, so no event is cut at any pane width', () => {
+  // The engine's longest hook event name.
+  expect('PermissionRequest'.length).toBeLessThan(EVENT_MIN)
 })

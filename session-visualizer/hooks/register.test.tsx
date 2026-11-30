@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { CALL_FLOOR, EVENT_FLOOR, OK_COLOR, RUN_FLOOR } from './lib/table'
+import { CALL_FLOOR, EVENT_FLOOR, EVENT_MIN, OK_COLOR, RUN_FLOOR } from './lib/table'
 
 // The kit runs tests with a console; the mod's own typings have none.
 declare const console: { log: (...parts: unknown[]) => void }
@@ -345,7 +345,7 @@ test('the three tables shrink to a floor then scroll sideways, keeping every col
   // A long event name is cut to its column, which has a floor, in the narrowest pane too.
   const narrow = await paneAt(32)
   const events = narrow.texts.slice(narrow.texts.indexOf('Hook events'))
-  expect(events.every(one => one.length <= 17)).toBe(true)
+  expect(events.every(one => one.length <= EVENT_MIN - 1)).toBe(true)
 })
 
 // ---- Model use and permission checks (Phase 4b) ----------------------------------

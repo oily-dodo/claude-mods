@@ -1,5 +1,13 @@
 # Handoff into Phase 4: the `/session-viz` pane after Phase 3
 
+> **Superseded** (2026-11-30). Phase 4a (Hooks), Phase 4b (the Model and
+> Permissions Lanes) and Phase 5 (ADR-0002, the READMEs and the marketplace
+> entry) are all merged to `main` (PRs 7, 8 and 9). The worktree and branch
+> named below no longer exist, and the "nothing is pushed" and "the user
+> merges" workflow notes no longer apply. For the current state read `README.md`, the
+> ADRs in `docs/adr/` and `phase-3-findings.md` ("Second session"). Kept for
+> history, like `phase-3-handoff.md`.
+
 Written 2026-11-28 for a fresh session. Read this first, then
 `phase-3-findings.md` (its "Second session" section is the current truth).
 `phase-3-handoff.md` is superseded and kept for history.

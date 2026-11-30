@@ -1,6 +1,6 @@
 # ADR-0002: The Viz is drawn as projected SVG in layers, inside a fixed ring
 
-Status: Proposed
+Status: Accepted
 Owner: svilotti-od
 Date: 2026-11-29
 Links: [glossary](../glossary/GLOSSARY.md),

@@ -91,11 +91,11 @@ From the stats:
 Read from the code, not seen in a real session:
 
 - **The mod does not hold back or reorder the reply stream's chunks.** The
-  turn-step hook passes the stream through untouched with `yield*`. It records the
-  request's start before the stream begins and its cost after the stream ends,
-  both outside the chunk path and not timed. The SDK types say a streaming hook's
-  time budget counts its own code alone. This is not a timing test with the mod
-  switched off.
+  turn-step hook passes the stream through untouched with `yield*`. It records
+  the request's start before the stream begins and its cost after the stream
+  ends, both outside the chunk path. The meter times the start and end recording
+  but not the cost step. The SDK types say a streaming hook's time budget counts
+  its own code alone. This is not a timing test with the mod switched off.
 - **A response that names the model differently does not add a Node.** A Model
   Node is keyed by the name the request asked for. Two different requested names
   for one model would still be two Nodes, and the counts in the hover follow the

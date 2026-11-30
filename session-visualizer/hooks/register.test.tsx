@@ -226,6 +226,47 @@ test('the two Hooks lists are hidden until /session-viz hooks shows them; then t
   expect(await textsNow()).not.toContain('Slowest hook runs')
 })
 
+test('a narrow pane collapses the columns of both Hooks lists in order, and cuts a long event name to its column', async ($, on) => {
+  const { clock } = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await viz($, 'demo')
+  await viz($, 'hooks on')
+  await clock.advance(12_500)
+
+  // The header cells of each list, in the order they are drawn, at a pane width.
+  const RUN_HEADERS = ['Time', 'Event', 'For', 'Took', 'Limit', 'Result']
+  const EVENT_HEADERS = ['Event', 'Runs', 'Slowest', 'Average', 'Timeouts']
+  const listsAt = async (columns: number) => {
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns }, surface: 'desktop' })
+    const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+    await ui.unmount()
+    const runs = texts.indexOf('Slowest hook runs')
+    const events = texts.indexOf('Hook events')
+    expect(runs >= 0 && events > runs).toBe(true)
+
+    return {
+      runs: texts.slice(runs + 1, events).filter(one => RUN_HEADERS.includes(one)),
+      events: texts.slice(events + 1).filter(one => EVENT_HEADERS.includes(one)),
+      texts,
+    }
+  }
+
+  const wide = await listsAt(120)
+  expect(wide.runs).toEqual(RUN_HEADERS)
+  expect(wide.events).toEqual(EVENT_HEADERS)
+  // Narrower, For goes first, then Time, then Limit; Average goes, then Slowest.
+  expect((await listsAt(50)).runs).toEqual(['Time', 'Event', 'Took', 'Limit', 'Result'])
+  expect((await listsAt(45)).runs).toEqual(['Event', 'Took', 'Limit', 'Result'])
+  expect((await listsAt(35)).runs).toEqual(['Event', 'Took', 'Result'])
+  expect((await listsAt(45)).events).toEqual(['Event', 'Runs', 'Slowest', 'Timeouts'])
+  expect((await listsAt(35)).events).toEqual(['Event', 'Runs', 'Timeouts'])
+
+  // No cell is longer than its column, so none can push the cells after it out of line.
+  const narrow = await listsAt(45)
+  const events = narrow.texts.slice(narrow.texts.indexOf('Hook events'))
+  expect(events.every(one => one.length <= 17)).toBe(true)
+})
+
 test('the demo draws the session token total in the drawing, with its hover', async ($, on) => {
   const { clock } = world(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })

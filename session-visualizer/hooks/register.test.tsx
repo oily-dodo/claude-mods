@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { OK_COLOR } from './lib/table'
+import { CALL_FLOOR, EVENT_FLOOR, OK_COLOR, RUN_FLOOR } from './lib/table'
 
 // The kit runs tests with a console; the mod's own typings have none.
 declare const console: { log: (...parts: unknown[]) => void }
@@ -281,7 +281,7 @@ const holdsSvg = (node: unknown): boolean => {
   return one.type === 'Svg' || (one.children ?? []).some(holdsSvg)
 }
 
-test('a narrow pane keeps every column of the three tables and scrolls each sideways, leaving the drawing alone', async ($, on) => {
+test('the three tables shrink to a floor then scroll sideways, keeping every column and leaving the drawing alone', async ($, on) => {
   const { clock } = world(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await viz($, 'demo')
@@ -309,8 +309,15 @@ test('a narrow pane keeps every column of the three tables and scrolls each side
     }
   }
 
+  // The cells the header row of a scroller lays out.
+  const rowWidth = (scroller: Node | undefined): number =>
+    ((scroller?.children?.[0] as Node | undefined)?.children ?? []).reduce<number>(
+      (sum, cell) => sum + Number((cell as Node).props.width ?? 0),
+      0,
+    )
+
   // Wide or very narrow, nothing is dropped: each table has all its columns.
-  for (const columns of [120, 80, 45, 32]) {
+  for (const columns of [120, 80, 65, 45, 32]) {
     const pane = await paneAt(columns)
     expect(pane.call).toEqual(CALL_HEADERS)
     expect(pane.runs).toEqual(RUN_HEADERS)
@@ -320,6 +327,20 @@ test('a narrow pane keeps every column of the three tables and scrolls each side
     expect(pane.scrollers).toHaveLength(3)
     expect(pane.scrollers.some(holdsSvg)).toBe(false)
   }
+
+  // Down to its floor each table fits the pane (with a cell to spare), so it does
+  // not scroll; the floors are no wider than the 65 columns people run the pane at.
+  for (const columns of [120, 80, 65]) {
+    const { scrollers } = await paneAt(columns)
+    expect(scrollers.map(rowWidth).every(width => width <= columns - 1)).toBe(true)
+  }
+  expect(rowWidth((await paneAt(65)).scrollers[0])).toBe(64)
+  // Below it, each table keeps its floor width, wider than the pane: it scrolls.
+  const small = await paneAt(40)
+  expect(rowWidth(small.scrollers[0])).toBe(CALL_FLOOR - 1)
+  expect(rowWidth(small.scrollers[1])).toBe(RUN_FLOOR - 1)
+  expect(rowWidth(small.scrollers[2])).toBe(EVENT_FLOOR - 1)
+  expect(rowWidth(small.scrollers[0])).toBeGreaterThan(40 - 1)
 
   // A long event name is cut to its column, which has a floor, in the narrowest pane too.
   const narrow = await paneAt(32)

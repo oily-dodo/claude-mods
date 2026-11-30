@@ -52,35 +52,60 @@ export function heatColor(heat: number): string {
 
 // ---- Widths of the three tables ------------------------------------------------
 //
-// Each table keeps every column at all times. One column (the name) takes the
-// room the others leave, and never goes below a readable minimum; a pane too
-// narrow for the whole row scrolls the table sideways instead (the table sits in
-// a Box with `overflowX="scroll"`, so its rows are as wide as their cells and
-// nothing is squeezed, wrapped or dropped). The name column is given an exact
-// width, never a flexible one, and every cell is cut to its width, so a long name
-// cannot push the cells after it out of line.
+// A pane's tables shrink to fit it, down to a floor, and scroll sideways below
+// it. Above the floor each table fills the pane exactly: the fixed columns keep
+// their width and the flexible ones (Call and Agent; Event and For; Event) share
+// what is left, shrinking toward their minimum as the pane narrows. At the floor
+// every column is still shown at its minimum. In a pane narrower than the floor
+// the table is laid out at the floor and its Box (`overflowX="scroll"`) scrolls
+// it, so nothing is squeezed, wrapped or dropped. Flexible columns are given
+// exact widths, never `flexGrow`, and every cell is cut to its width, so a long
+// name cannot push the cells after it out of line.
 
-// The columns of the call table and of the two Hooks lists, and their widths in
-// cells. The call table has two token columns (In and Out) of `tokens` each.
-export const CALL_COLUMNS = { time: 9, lane: 12, agent: 16, tokens: 6, took: 8, result: 8 }
-export const HOOK_COLUMNS = { time: 9, forWhat: 12, took: 9, limit: 8, result: 10 }
-export const EVENT_COLUMNS = { runs: 7, slowest: 10, average: 10, timeouts: 10 }
+// The fixed columns, and their widths in cells (a cell includes its gap). The
+// call table has two token columns (In and Out) of `tokens` each.
+export const CALL_COLUMNS = { time: 9, lane: 12, tokens: 5, took: 8, result: 8 }
+export const HOOK_COLUMNS = { time: 9, took: 8, limit: 7, result: 10 }
+export const EVENT_COLUMNS = { runs: 6, slowest: 9, average: 9, timeouts: 9 }
 
-// The narrowest the name column gets: the Call column, and the Event column of
-// either Hooks list (PermissionRequest, the longest event name, is 17).
-export const CALL_MIN = 24
-export const EVENT_MIN = 18
+// The flexible columns: Call and Agent in the call table, Event and For in the
+// "Slowest hook runs" list, Event in the "Hook events" list. Agent and For grow
+// to their maximum before Call and Event do. An event name is up to 18
+// characters (PostToolUseFailure), so Event never goes below 19.
+export const CALL_MIN = 11
+export const AGENT_MIN = 6
+export const AGENT_MAX = 16
+export const EVENT_MIN = 19
+export const FOR_MIN = 6
+export const FOR_MAX = 12
 
 const total = (columns: Record<string, number>): number => Object.values(columns).reduce((sum, one) => sum + one, 0)
 
-// The width of the name column for a pane `columns` wide: what the other columns
-// leave (and one cell of slack), not less than `min`.
-const nameWidth = (columns: number, others: number, min: number): number => Math.max(min, columns - 1 - others)
+const CALL_FIXED = total(CALL_COLUMNS) + CALL_COLUMNS.tokens
+const RUN_FIXED = total(HOOK_COLUMNS)
+const EVENT_FIXED = total(EVENT_COLUMNS)
 
-// The Call column of the call table.
-export const callWidth = (columns: number): number =>
-  nameWidth(columns, total(CALL_COLUMNS) + CALL_COLUMNS.tokens, CALL_MIN)
+// The narrowest pane each table fits without scrolling: the fixed columns, the
+// flexible ones at their minimum, and one cell of slack.
+export const CALL_FLOOR = 1 + CALL_FIXED + CALL_MIN + AGENT_MIN
+export const RUN_FLOOR = 1 + RUN_FIXED + EVENT_MIN + FOR_MIN
+export const EVENT_FLOOR = 1 + EVENT_FIXED + EVENT_MIN
 
-// The Event column of the "Slowest hook runs" list, and of the "Hook events" list.
-export const runEventWidth = (columns: number): number => nameWidth(columns, total(HOOK_COLUMNS), EVENT_MIN)
-export const eventNameWidth = (columns: number): number => nameWidth(columns, total(EVENT_COLUMNS), EVENT_MIN)
+// The Call and Agent columns of the call table for a pane `columns` wide.
+export function callLayout(columns: number): { call: number; agent: number } {
+  const room = Math.max(columns, CALL_FLOOR) - 1 - CALL_FIXED
+  const agent = Math.min(AGENT_MAX, room - CALL_MIN)
+
+  return { call: room - agent, agent }
+}
+
+// The Event and For columns of the "Slowest hook runs" list.
+export function runLayout(columns: number): { event: number; forWhat: number } {
+  const room = Math.max(columns, RUN_FLOOR) - 1 - RUN_FIXED
+  const forWhat = Math.min(FOR_MAX, room - EVENT_MIN)
+
+  return { event: room - forWhat, forWhat }
+}
+
+// The Event column of the "Hook events" list.
+export const eventNameWidth = (columns: number): number => Math.max(columns, EVENT_FLOOR) - 1 - EVENT_FIXED

@@ -1,18 +1,25 @@
 import { expect, test } from 'claude-code/testing'
 
 import {
+  AGENT_MAX,
+  AGENT_MIN,
   CALL_COLUMNS,
+  CALL_FLOOR,
   CALL_MIN,
   ERROR_COLOR,
   EVENT_COLUMNS,
+  EVENT_FLOOR,
   EVENT_MIN,
+  FOR_MAX,
+  FOR_MIN,
   HOOK_COLUMNS,
   OK_COLOR,
+  RUN_FLOOR,
   TOOK_SCALE,
-  callWidth,
+  callLayout,
   eventNameWidth,
   heatColor,
-  runEventWidth,
+  runLayout,
   tokenText,
   tookColor,
 } from './table'
@@ -70,50 +77,76 @@ test('heatColor runs the same scale over a share of a limit, held to 0..1', () =
 // ---- The three tables' columns ---------------------------------------------------
 
 // The cells one row of each table lays out in a pane `columns` wide.
-const callCells = (columns: number): number =>
-  CALL_COLUMNS.time + CALL_COLUMNS.lane + callWidth(columns) + CALL_COLUMNS.agent + 2 * CALL_COLUMNS.tokens + CALL_COLUMNS.took + CALL_COLUMNS.result
-const runCells = (columns: number): number =>
-  HOOK_COLUMNS.time + runEventWidth(columns) + HOOK_COLUMNS.forWhat + HOOK_COLUMNS.took + HOOK_COLUMNS.limit + HOOK_COLUMNS.result
-const eventCells = (columns: number): number =>
-  eventNameWidth(columns) + EVENT_COLUMNS.runs + EVENT_COLUMNS.slowest + EVENT_COLUMNS.average + EVENT_COLUMNS.timeouts
+const callCells = (columns: number): number => {
+  const { call, agent } = callLayout(columns)
 
-test('in a pane wide enough, each table fills it exactly: the name column takes what the others leave', () => {
-  for (const columns of [100, 120, 160, 200]) {
-    expect(callCells(columns)).toBe(columns - 1)
-    expect(runCells(columns)).toBe(columns - 1)
-    expect(eventCells(columns)).toBe(columns - 1)
-  }
+  return total(CALL_COLUMNS) + CALL_COLUMNS.tokens + call + agent
+}
+const runCells = (columns: number): number => {
+  const { event, forWhat } = runLayout(columns)
+
+  return total(HOOK_COLUMNS) + event + forWhat
+}
+const eventCells = (columns: number): number => total(EVENT_COLUMNS) + eventNameWidth(columns)
+const total = (columns: Record<string, number>): number => Object.values(columns).reduce((sum, one) => sum + one, 0)
+
+test('at or above its floor each table fills the pane exactly, leaving one cell of slack', () => {
+  for (let columns = CALL_FLOOR; columns <= 200; columns += 1) expect(callCells(columns)).toBe(columns - 1)
+  for (let columns = RUN_FLOOR; columns <= 200; columns += 1) expect(runCells(columns)).toBe(columns - 1)
+  for (let columns = EVENT_FLOOR; columns <= 200; columns += 1) expect(eventCells(columns)).toBe(columns - 1)
 })
 
-test('in a pane too narrow, the name column stops at its minimum and the table is wider than the pane (it scrolls)', () => {
-  for (const columns of [0, 20, 32, 45, 55]) {
-    expect(callWidth(columns)).toBe(CALL_MIN)
-    expect(runEventWidth(columns)).toBe(EVENT_MIN)
-    expect(eventNameWidth(columns)).toBe(EVENT_MIN)
+test('below its floor a table keeps its floor layout, wider than the pane, so it scrolls', () => {
+  for (const columns of [0, 20, 40, CALL_FLOOR - 1]) {
+    expect(callLayout(columns)).toEqual(callLayout(CALL_FLOOR))
+    expect(callCells(columns)).toBe(CALL_FLOOR - 1)
   }
-  expect(callCells(32)).toBeGreaterThan(32)
-  expect(runCells(32)).toBeGreaterThan(32)
-  expect(eventCells(32)).toBeGreaterThan(32)
+  expect(runLayout(RUN_FLOOR - 1)).toEqual(runLayout(RUN_FLOOR))
+  expect(eventNameWidth(EVENT_FLOOR - 1)).toBe(eventNameWidth(EVENT_FLOOR))
+  expect(callCells(40)).toBeGreaterThan(40)
 })
 
-test('the name column never shrinks as the pane widens, and no column ever goes to zero', () => {
-  let call = 0
-  let run = 0
-  let event = 0
+test('at the floor every flexible column is at its minimum, and above it Agent and For grow first', () => {
+  expect(callLayout(CALL_FLOOR)).toEqual({ call: CALL_MIN, agent: AGENT_MIN })
+  expect(runLayout(RUN_FLOOR)).toEqual({ event: EVENT_MIN, forWhat: FOR_MIN })
+  expect(eventNameWidth(EVENT_FLOOR)).toBe(EVENT_MIN)
+  // Agent reaches its maximum before Call takes any more.
+  expect(callLayout(CALL_FLOOR + AGENT_MAX - AGENT_MIN)).toEqual({ call: CALL_MIN, agent: AGENT_MAX })
+  expect(callLayout(CALL_FLOOR + AGENT_MAX - AGENT_MIN + 5)).toEqual({ call: CALL_MIN + 5, agent: AGENT_MAX })
+  expect(runLayout(RUN_FLOOR + FOR_MAX - FOR_MIN)).toEqual({ event: EVENT_MIN, forWhat: FOR_MAX })
+  expect(runLayout(RUN_FLOOR + FOR_MAX - FOR_MIN + 5)).toEqual({ event: EVENT_MIN + 5, forWhat: FOR_MAX })
+})
+
+test('no column shrinks as the pane widens, and none is ever zero', () => {
+  let was = { call: 0, agent: 0, event: 0, forWhat: 0, name: 0 }
   for (let columns = 0; columns <= 200; columns += 1) {
-    expect(callWidth(columns)).toBeGreaterThanOrEqual(call)
-    expect(runEventWidth(columns)).toBeGreaterThanOrEqual(run)
-    expect(eventNameWidth(columns)).toBeGreaterThanOrEqual(event)
-    call = callWidth(columns)
-    run = runEventWidth(columns)
-    event = eventNameWidth(columns)
-  }
-  for (const width of [...Object.values(CALL_COLUMNS), ...Object.values(HOOK_COLUMNS), ...Object.values(EVENT_COLUMNS)]) {
-    expect(width).toBeGreaterThan(0)
+    const now = {
+      ...callLayout(columns),
+      event: runLayout(columns).event,
+      forWhat: runLayout(columns).forWhat,
+      name: eventNameWidth(columns),
+    }
+    for (const key of Object.keys(now) as (keyof typeof now)[]) {
+      expect(now[key]).toBeGreaterThanOrEqual(was[key])
+      expect(now[key]).toBeGreaterThan(0)
+    }
+    was = now
   }
 })
 
-test('the minimum Event width holds the longest event name, so no event is cut at any pane width', () => {
-  // The engine's longest hook event name.
-  expect('PermissionRequest'.length).toBeLessThan(EVENT_MIN)
+test('the floors sit at about the width people run the pane: every column shows at 65 columns without scrolling', () => {
+  expect(CALL_FLOOR).toBeLessThanOrEqual(65)
+  expect(RUN_FLOOR).toBeLessThanOrEqual(65)
+  expect(EVENT_FLOOR).toBeLessThanOrEqual(65)
+})
+
+test('a fixed column is wide enough for the longest thing it shows', () => {
+  expect('23:17:46'.length).toBeLessThan(CALL_COLUMNS.time)
+  expect('Permissions'.length).toBeLessThan(CALL_COLUMNS.lane)
+  expect(tokenText(84_000).length).toBeLessThan(CALL_COLUMNS.tokens)
+  expect('123.4 s'.length).toBeLessThan(CALL_COLUMNS.took)
+  expect('running'.length).toBeLessThan(CALL_COLUMNS.result)
+  expect('timed out'.length).toBeLessThan(HOOK_COLUMNS.result)
+  expect('PostToolUseFailure'.length).toBeLessThan(EVENT_MIN)
+  expect('Timeouts'.length).toBeLessThan(EVENT_COLUMNS.timeouts)
 })

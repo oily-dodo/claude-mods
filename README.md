@@ -57,9 +57,9 @@ An installed mod stays on for every new session until you turn it off. Type
   `repo-branch-band` asks Claude Code which repository you are in and shows the
   answer. `session-visualizer` watches the session's own events (tool calls,
   hook runs, model requests) and your hook timeouts to draw them, and never
-  denies, rewrites or delays anything. None reads your files, makes network
-  requests or sends prompts on its own. The source is short enough to read
-  before you install it: each mod's logic is mostly one file,
+  denies or rewrites anything and never holds a call up on purpose. None reads
+  your files, makes network requests or sends prompts on its own. The source is
+  short enough to read before you install it: each mod's logic is mostly one file,
   `hooks/register.tsx` (`hooks/register.ts` for `cream-and-brown`;
   `session-visualizer` also keeps helpers in `hooks/lib/`).
 - **The frame around the line:** Claude Code draws its own box around anything

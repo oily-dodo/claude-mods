@@ -50,52 +50,37 @@ export function heatColor(heat: number): string {
   return TOOK_SCALE[Math.round(t * (TOOK_SCALE.length - 1))] ?? ERROR_COLOR
 }
 
-// ---- Widths of the two Hooks lists ---------------------------------------------
+// ---- Widths of the three tables ------------------------------------------------
 //
-// Like the call table, each list gives its Event column an exact width, never a
-// flexible one: a flexible column lets a long name push its neighbours out of
-// line, and a row that is cut short pulls the cells after it left. Every cell is
-// also cut to its width, and as the pane narrows the lowest-value columns go.
+// Each table keeps every column at all times. One column (the name) takes the
+// room the others leave, and never goes below a readable minimum; a pane too
+// narrow for the whole row scrolls the table sideways instead (the table sits in
+// a Box with `overflowX="scroll"`, so its rows are as wide as their cells and
+// nothing is squeezed, wrapped or dropped). The name column is given an exact
+// width, never a flexible one, and every cell is cut to its width, so a long name
+// cannot push the cells after it out of line.
 
-// The columns of the "Slowest hook runs" list and the "Hook events" list, and
-// their widths in cells. The Event column takes what is left.
+// The columns of the call table and of the two Hooks lists, and their widths in
+// cells. The call table has two token columns (In and Out) of `tokens` each.
+export const CALL_COLUMNS = { time: 9, lane: 12, agent: 16, tokens: 6, took: 8, result: 8 }
 export const HOOK_COLUMNS = { time: 9, forWhat: 12, took: 9, limit: 8, result: 10 }
 export const EVENT_COLUMNS = { runs: 7, slowest: 10, average: 10, timeouts: 10 }
-// The narrowest the Event column gets before another column goes, and the
-// narrowest the For column gets before it goes.
-export const EVENT_MIN = 12
-export const FOR_MIN = 6
-// The narrowest the Event column ever is, when every other column is gone.
-const EVENT_FLOOR = 6
 
-// The "Slowest hook runs" columns for a pane `columns` wide. As the pane
-// narrows, Event shrinks first, down to `EVENT_MIN`; then For shrinks, down to
-// `FOR_MIN`, before it goes; then Time goes; then Limit. `forWhat` is the For
-// column's width, 0 when it is gone. Took and Result always stay.
-export function runColumns(columns: number): { limit: boolean; time: boolean; forWhat: number; event: number } {
-  const room = columns - 1 - HOOK_COLUMNS.took - HOOK_COLUMNS.result
-  const limit = room - HOOK_COLUMNS.limit >= EVENT_MIN
-  const afterLimit = room - (limit ? HOOK_COLUMNS.limit : 0)
-  const time = afterLimit - HOOK_COLUMNS.time >= EVENT_MIN
-  const afterTime = afterLimit - (time ? HOOK_COLUMNS.time : 0)
-  // For is shown only while Time is, so a column never comes back as the pane
-  // narrows (Time going frees room that would otherwise bring For back).
-  const wanted = time ? Math.min(HOOK_COLUMNS.forWhat, afterTime - EVENT_MIN) : 0
-  const forWhat = wanted >= FOR_MIN ? wanted : 0
+// The narrowest the name column gets: the Call column, and the Event column of
+// either Hooks list (PermissionRequest, the longest event name, is 17).
+export const CALL_MIN = 24
+export const EVENT_MIN = 18
 
-  return { limit, time, forWhat, event: Math.max(EVENT_FLOOR, afterTime - forWhat) }
-}
+const total = (columns: Record<string, number>): number => Object.values(columns).reduce((sum, one) => sum + one, 0)
 
-// The "Hook events" columns for a pane `columns` wide, the same way: Event takes
-// what is left, down to `EVENT_MIN`; then Average goes, then Slowest. Runs and
-// Timeouts always stay.
-export function eventColumns(columns: number): { slowest: boolean; average: boolean; event: number } {
-  const room = columns - 1 - EVENT_COLUMNS.runs - EVENT_COLUMNS.timeouts
-  // Slowest is the column the list is sorted by, so it is kept before Average.
-  const slowest = room - EVENT_COLUMNS.slowest >= EVENT_MIN
-  const afterSlowest = room - (slowest ? EVENT_COLUMNS.slowest : 0)
-  const average = afterSlowest - EVENT_COLUMNS.average >= EVENT_MIN
-  const afterAverage = afterSlowest - (average ? EVENT_COLUMNS.average : 0)
+// The width of the name column for a pane `columns` wide: what the other columns
+// leave (and one cell of slack), not less than `min`.
+const nameWidth = (columns: number, others: number, min: number): number => Math.max(min, columns - 1 - others)
 
-  return { slowest, average, event: Math.max(EVENT_FLOOR, afterAverage) }
-}
+// The Call column of the call table.
+export const callWidth = (columns: number): number =>
+  nameWidth(columns, total(CALL_COLUMNS) + CALL_COLUMNS.tokens, CALL_MIN)
+
+// The Event column of the "Slowest hook runs" list, and of the "Hook events" list.
+export const runEventWidth = (columns: number): number => nameWidth(columns, total(HOOK_COLUMNS), EVENT_MIN)
+export const eventNameWidth = (columns: number): number => nameWidth(columns, total(EVENT_COLUMNS), EVENT_MIN)

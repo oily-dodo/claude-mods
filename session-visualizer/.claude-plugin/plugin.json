@@ -1,1 +1,1 @@
-{ "name": "session-visualizer", "version": "0.1.3", "description": "A live, animated picture of everything a Claude Code session does: pulses ride strands from the session out to files, shell, web, hooks and more.", "license": "MIT", "types": "./types/index.d.ts" }
+{ "name": "session-visualizer", "version": "0.1.4", "description": "A live, animated picture of everything a Claude Code session does: pulses ride strands from the session out to files, shell, web, hooks and more.", "license": "MIT", "types": "./types/index.d.ts" }

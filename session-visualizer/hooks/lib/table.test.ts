@@ -143,7 +143,15 @@ test('the floors sit at about the width people run the pane: every column shows 
 test('a fixed column is wide enough for the longest thing it shows', () => {
   expect('23:17:46'.length).toBeLessThan(CALL_COLUMNS.time)
   expect('Permissions'.length).toBeLessThan(CALL_COLUMNS.lane)
-  expect(tokenText(84_000).length).toBeLessThan(CALL_COLUMNS.tokens)
+  // The longest counts are four characters: 999k and 1.2M.
+  expect(tokenText(999_000).length).toBeLessThan(CALL_COLUMNS.tokens)
+  expect(tokenText(1_200_000).length).toBeLessThan(CALL_COLUMNS.tokens)
+  // A hook limit of 100 s or more is seven characters, as is a Took of 100 s or more.
+  expect('120.0 s'.length).toBeLessThan(HOOK_COLUMNS.limit)
+  expect('120.0 s'.length).toBeLessThan(HOOK_COLUMNS.took)
+  // Headers are not cut, so each must fit its column at the floor.
+  expect('Agent'.length).toBeLessThan(AGENT_MIN)
+  expect('Limit'.length).toBeLessThan(HOOK_COLUMNS.limit)
   expect('123.4 s'.length).toBeLessThan(CALL_COLUMNS.took)
   expect('running'.length).toBeLessThan(CALL_COLUMNS.result)
   expect('timed out'.length).toBeLessThan(HOOK_COLUMNS.result)

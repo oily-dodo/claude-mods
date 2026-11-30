@@ -65,7 +65,7 @@ export function heatColor(heat: number): string {
 // The fixed columns, and their widths in cells (a cell includes its gap). The
 // call table has two token columns (In and Out) of `tokens` each.
 export const CALL_COLUMNS = { time: 9, lane: 12, tokens: 5, took: 8, result: 8 }
-export const HOOK_COLUMNS = { time: 9, took: 8, limit: 7, result: 10 }
+export const HOOK_COLUMNS = { time: 9, took: 8, limit: 8, result: 10 }
 export const EVENT_COLUMNS = { runs: 6, slowest: 9, average: 9, timeouts: 9 }
 
 // The flexible columns: Call and Agent in the call table, Event and For in the

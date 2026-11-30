@@ -1081,8 +1081,8 @@ export const register: Register = on => {
   })
 
   // Passive: the engine's verdict on a call (allow, ask or deny) is read after
-  // the fact and handed back as it came. Every check is counted, the ones the
-  // mode allows by itself too, so the lane shows how busy the checks are.
+  // the fact and handed back as it came. Every verdict is counted, allow, ask
+  // or deny, so the lane shows how busy the checks are.
   on('tool.check', async ($, e, next) => {
     const ran = await next(e)
     try {

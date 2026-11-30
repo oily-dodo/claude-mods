@@ -68,18 +68,33 @@ The Permissions Lane counts every permission call, including ones that were
 allowed without asking. A Permissions Node turns amber once any call to that
 tool was asked about, and red once one was denied.
 
-## Known open questions
+## What is checked and what is open
 
-Not yet checked in a real session. `/session-viz stats` shows the numbers that
-answer them.
+Checked on 2026-11-30 against a real session of about 37 minutes in another
+project: `/session-viz stats` after a reset, with no demo run (85 permission
+checks, 65 model requests, 1,028 events).
 
-- Whether the permission check fires for calls that are allowed
-  automatically. If not, the Permissions Lane undercounts allowed calls.
-- Whether the turn-step event fires for subagents and fallback requests. If
-  not, the token total is incomplete.
-- Whether the mod waiting on that event delays the model's reply stream.
-- Whether the model name in a response differs from the one requested. An alias
-  may come back as a dated name, which would show one model as two Nodes.
+Checked:
+
+- **The permission check fires for calls that are allowed automatically.** 42 of
+  the 85 checks were allows, 39 were asks and 4 were denies, so the Permissions
+  Lane is not limited to calls that were asked about. Not shown: that every call
+  is checked, since `stats` does not count tool calls.
+- **The mod does not hold up the model's reply stream.** The hook passes the
+  stream through untouched and records only after it ends, and its own work took
+  0.05 ms at the 95th percentile over 512 samples (budget 2 ms). This is not a
+  timing test with the mod switched off.
+- **A response that names the model differently does not split it into two
+  Nodes.** A Model Node is keyed by the name the request asked for; the hover
+  shows the name in the response. Not seen with a real alias.
+
+Still open:
+
+- Whether the turn-step event fires for subagents and fallback requests. If not,
+  the token total is incomplete. `stats` does not count subagents, so the checked
+  session cannot say. To test it, run one and look for a Model row in the call
+  table with an Agent other than `main`; the event does carry an agent id, which
+  suggests it does.
 - Whether the session cost carries tokens. The token hover shows no cost
   estimate.
 

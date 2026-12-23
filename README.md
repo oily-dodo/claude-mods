@@ -5,7 +5,8 @@ Small mods for [Claude Code](https://claude.com/claude-code) by Oily Dodo.
 A mod is a plugin that changes how Claude's own interface looks or behaves: a
 theme, a line of information above the prompt box, a slash command. Each mod
 here lives in its own folder and installs on its own from this repo, which is
-also a Claude Code *marketplace*.
+also a Claude Code *marketplace*. A mod can also live in its own repo and be listed here,
+as `december-skies` does.
 
 ## The mods
 

@@ -26,10 +26,10 @@
       "description": "A live, animated picture of everything a session does: pulses ride strands to files, shell, web, hooks, models and more"
     },
     {
-      "name": "winter-village",
+      "name": "december-skies",
       "source": {
         "source": "github",
-        "repo": "oily-dodo/winter-village"
+        "repo": "oily-dodo/december-skies"
       },
       "description": "A snowy moonlit village behind your conversation, a little different for each model"
     }

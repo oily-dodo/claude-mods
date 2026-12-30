@@ -1,7 +1,7 @@
 # ADR-0002: The Viz is drawn as projected SVG in layers, inside a fixed ring
 
 Status: Accepted
-Owner: svilotti-od
+Owner: Oily Dodo Enterprises LLC
 Date: 2026-11-29
 Links: [glossary](../glossary/GLOSSARY.md),
 [ADR-0001](0001-observe-only-and-fail-open.md),
@@ -108,7 +108,7 @@ the worst case the model allows under 90% of the SVG limit.
   - 2.5D is as far as it goes. There is no rotation and no true depth.
 - Follow-up: the cross-fade between drawings (150 ms) may be shortened or
   dropped, and the Hub's sideways pivot slide at the start may read as motion.
-  Neither is asked for. Owner: svilotti-od.
+  Neither is asked for. Owner: Oily Dodo Enterprises LLC.
 - Revisit when: the desktop offers a drawing surface that can show free-form
   animation without a new iframe per change, or sets `pointer-events: none` on
   pane Boxes, either of which would make the stacking tricks unnecessary.

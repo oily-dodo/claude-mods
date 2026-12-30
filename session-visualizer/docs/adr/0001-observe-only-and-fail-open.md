@@ -1,7 +1,7 @@
 # ADR-0001: The mod only observes and never changes the session
 
 Status: Accepted
-Owner: svilotti-od
+Owner: Oily Dodo Enterprises LLC
 Date: 2026-11-26
 Links: [glossary](../glossary/GLOSSARY.md)
 
@@ -40,7 +40,7 @@ may open, close and draw freely.
   the mod must stay fast and never hold the chain longer than the event itself.
 - Follow-up: tests assert that results pass through unchanged, that a thrown
   recording error never reaches the session, and that no hook returns `deny` or
-  a rewritten event. Owner: svilotti-od. Tracked in the build plan, Phase 2 and 4.
+  a rewritten event. Owner: Oily Dodo Enterprises LLC. Tracked in the build plan, Phase 2 and 4.
 - Revisit when: a feature genuinely needs to act on the session, such as
   adjusting a hook timeout. That belongs in a separate mod or a new ADR that
   supersedes this one.
